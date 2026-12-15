@@ -3,7 +3,7 @@
 AdvancedAIFramework (AAF) runs agents in Barotrauma using C#, .NET 8 and [BaroPlugin](https://github.com/NotAlwaysTrue/BaroPlugin/tree/e10e489b8991b565e7ce47877abc2c54ebfcd0ca). Decisions run in the local simulation in single player and on the server in multiplayer. AAF starts with no agents and leaves characters under their existing controllers. Your mod supplies the policy, training logic, character controls and navigation it needs.
 
 - [Public interfaces](CsProjectSource/SharedProject/SharedSource/API/Contracts.cs) and [runtime API](CsProjectSource/SharedProject/SharedSource/API/AgentRuntime.cs)
-- [Character example](Examples/AAFExample) and [optional PathFindingRework adapter](Examples/AAFNavigation)
+- [Standalone mod template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) for character control and PathFindingRework navigation
 
 ## Build and enable AAF
 
@@ -16,16 +16,23 @@ dotnet build CsProjectSource/ServerProject/WindowsServer.csproj -c Release
 
 The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/Client` and `bin/Windows/Server`. Enable AdvancedAIFramework in the mod list and look for `[AdvancedAIFramework] Loaded` in the console. Multiplayer clients and the server need matching content packages. The root `filelist.xml` loads only the framework.
 
-### Try the character example
+### Create a standalone mod
+
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. Character control and the navigation adapter share one plugin. Configure NuGet sources for both reference packages as described in the template README.
+
+To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
 ```powershell
-dotnet build Examples/AAFExample -c Release -p:BuildTarget=Client
-dotnet build Examples/AAFExample -c Release -p:BuildTarget=Server
+cd ..
+dotnet new install ./AdvancedAIFramework.Templates
+dotnet new aaf -n MyCrew
+dotnet build MyCrew/CsProjectSource/ClientProject/WindowsClient.csproj -c Release
+dotnet build MyCrew/CsProjectSource/ServerProject/WindowsServer.csproj -c Release
 ```
 
-Copy `filelist.xml`, `PluginInfo.xml` and the `bin` directory from `Examples/AAFExample` to a separate `LocalMods/AAFExample` directory. Keep the directory structure intact. Enable both mods and place AAF above the example in the load order.
+For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework and PathFinding Overhaul above MyCrew. AAF itself can run without PathFinding Overhaul.
 
-Run `aaf_walk <characterEntityId> <horizontalDistance>` in the single-player or server console. Positive distances move the character right and negative distances move it left. The example walks in a straight line and retains control near the destination by issuing zero movement. Use `aaf_list` to find the binding ID and `aaf_release <bindingId>` to return control. The Harmony patches affect the original controller only when the character is bound and has a command for the current step.
+Run `mycrew_walk <characterEntityId> <horizontalDistance>` in single player or on the server. Positive distances move right and negative distances move left. The agent holds position on arrival. Use `aaf_list` to find the binding ID and `mycrew_release <bindingId>` to return control. This policy walks in a straight line. The navigation adapter opens a session only when bound.
 
 ## Integrate AAF into a mod
 
@@ -35,12 +42,11 @@ Declare the dependency in your mod's `filelist.xml`. Load AAF first so the game 
 <Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" />
 ```
 
-Set `$(BuildTarget)` to `Client` or `Server` and point `$(AafDir)` at the framework root. Reference the installed DLL without bundling another copy so all mods share one registry.
+Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MSBuild targets select one compiler reference using BaroPlugin's `PlatformName` and `BuildTarget` properties. Install AAF separately to play.
 
 ```xml
-<Reference Include="AdvancedAIFramework$(BuildTarget)"
-           HintPath="$(AafDir)/bin/Windows/$(BuildTarget)/AdvancedAIFramework$(BuildTarget).dll"
-           Private="false" />
+<PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
+                  Version="1.0.0" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.
@@ -101,11 +107,11 @@ Each agent can have one decision in flight. When one member leaves a batch, AAF 
 
 ### Navigation and character control
 
-[NavigationAgent](Examples/AAFNavigation/Navigation.cs) is a generic example that depends on PathFindingRework (PFR). Pass the same instance to `TryBind` as both agent and enricher. The adapter uses `OpenSession`, `CurrentRoundId`, `CurrentFrame` and `QueryBatchAsync` from `PathFindingRework.NavMeshQuery`. Start agents that require navigation only when the PFR package and API are available. Other mods can use AAF alone. Each navigation binding holds its own session lease. PFR shares snapshots and query workers across sessions.
+[NavigationAgent](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/SharedProject/SharedSource/Navigation.cs) is a generic example that depends on PathFindingRework (PFR). Pass the same instance to `TryBind` as both agent and enricher. The adapter uses `OpenSession`, `CurrentRoundId`, `CurrentFrame` and `QueryBatchAsync` from `PathFindingRework.NavMeshQuery`. Start agents that require navigation only when the PFR package and API are available. Other mods can use AAF alone. Each navigation binding holds its own session lease. PFR shares snapshots and query workers across sessions.
 
 The adapter preserves `NoProjection` and `Unreachable` as valid results. It skips a batch if PFR is still initializing, the queue is full or the query budget is exhausted. It discards cancelled results and results from the wrong round or frame. Invalid input and internal errors count as failures. Mixed batches retain their input order. If one item must be skipped, the whole batch is skipped. Navigation and inference use separate batches.
 
-To cross a door, send a value snapshot and match the interaction ID in the returned path to a door in the observation. [CharacterAgent](Examples/AAFExample/CharacterAgent.cs) checks the original reference, permissions, distance, interaction state and character ownership again before acting. It can also follow waypoints supplied by your mod. If it stalls, it returns control and requests a new path through feedback. Your mod supplies any general pathfinding policy or submarine steering logic.
+To cross a door, send a value snapshot and match the interaction ID in the returned path to a door in the observation. [CharacterAgent](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/SharedProject/SharedSource/CharacterAgent.cs) checks the original reference, permissions, distance, interaction state and character ownership again before acting. It can also follow waypoints supplied by your mod. If it stalls, it returns control and requests a new path through feedback. Your mod supplies any general pathfinding policy or submarine steering logic.
 
 ### Diagnostics
 

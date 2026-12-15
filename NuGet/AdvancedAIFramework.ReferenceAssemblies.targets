@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <_AdvancedAIFrameworkReference>$(MSBuildThisFileDirectory)../assemblies/$(PlatformName)/AdvancedAIFramework$(BuildTarget).dll</_AdvancedAIFrameworkReference>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="AdvancedAIFramework$(BuildTarget)" HintPath="$(_AdvancedAIFrameworkReference)" Private="false" />
+  </ItemGroup>
+  <Target Name="ValidateAdvancedAIFrameworkReference" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(_AdvancedAIFrameworkReference)')"
+           Text="AdvancedAIFramework.ReferenceAssemblies: no reference for PlatformName='$(PlatformName)' and BuildTarget='$(BuildTarget)'. Use Windows, Linux or Mac with Client or Server." />
+  </Target>
+</Project>
