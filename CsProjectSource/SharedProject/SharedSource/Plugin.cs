@@ -1,16 +1,21 @@
 using AdvancedAIFramework.API;
+using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using Barotrauma.Plugins;
 using Microsoft.Xna.Framework;
+using HarmonyLib;
 
 namespace AdvancedAIFramework;
 
 public partial class Plugin : IBarotraumaPlugin
 {
+    private readonly Harmony harmony = new("AdvancedAIFramework.CharacterControl");
     private IDebugConsole console = null!;
     private ISimpleHookService hooks = null!;
     private static readonly string[] Commands = ["aaf_list", "aaf_status", "aaf_stats", "aaf_info", "aaf_pause", "aaf_resume"];
     private GameSession? current;
+    private VanillaNavigationService? vanilla;
+    private VanillaPathFinder? pathFinder;
     private bool loaded;
     private partial void InitProjectSpecific();
 
@@ -31,6 +36,7 @@ public partial class Plugin : IBarotraumaPlugin
         AgentRuntime.Registry.Authority = Authority;
         AgentRuntime.Registry.ValidTarget = obj => obj is not Entity { Removed: true };
         AgentRuntime.Registry.Log = message => console.AddWarning(message);
+        harmony.PatchAll(typeof(Plugin).Assembly);
         hooks.RegisterHook<PluginRoundStartedDelegate>(Start);
         hooks.RegisterHook<PluginGameModeUpdateDelegate>(Update);
         hooks.RegisterHook<PluginRoundEndedDelegate>(End);
@@ -48,21 +54,48 @@ public partial class Plugin : IBarotraumaPlugin
 
     public void OnContentLoaded()
     {
-        if (loaded) { AgentRuntime.Registry.End(AgentStopReason.ContentReloaded); current = null; }
+        if (loaded) { StopNavigation(); AgentRuntime.Registry.End(AgentStopReason.ContentReloaded); current = null; }
         loaded = true;
         if (GameMain.GameSession is { IsRunning: true } session) Start(session);
     }
 
     private void Start(GameSession session)
     {
+        if (current == session) return;
+        StopNavigation();
         current = session;
         AgentRuntime.Registry.Begin();
+        if (!AgentRuntime.IsRunning) return;
+        vanilla = new(AgentRuntime.Metrics.RoundId);
+        pathFinder = new(vanilla.RoundId);
+        RouteInterpreters.Begin(new WayPointInterpreter());
+        NavigationServices.SetDefault(vanilla, vanilla.Suspend);
+        StartCompatibility();
+    }
+
+    private void StopNavigation()
+    {
+        StopCompatibility();
+        NavigationServices.SetDefault(null, null);
+        RouteInterpreters.End();
+        vanilla = null;
+        pathFinder = null;
     }
 
     private void Update(GameMode mode, float dt)
     {
         if (mode.Paused) return;
         if (current == null && GameMain.GameSession is { IsRunning: true } session) Start(session);
+        if (vanilla != null)
+        {
+            if (!Authority() || !AgentRuntime.IsRunning) StopNavigation();
+            else
+            {
+                RouteInterpreters.Tick();
+                UpdateCompatibility();
+                vanilla.Tick(pathFinder!.Search);
+            }
+        }
         AgentRuntime.Registry.Tick(dt);
     }
 
@@ -70,6 +103,7 @@ public partial class Plugin : IBarotraumaPlugin
     {
         if (current != session) return;
         current = null;
+        StopNavigation();
         AgentRuntime.Registry.End(AgentStopReason.RoundEnded);
     }
 
@@ -118,7 +152,11 @@ public partial class Plugin : IBarotraumaPlugin
         hooks.DeregisterHook<PluginGameModeUpdateDelegate>(Update);
         hooks.DeregisterHook<PluginRoundEndedDelegate>(End);
         foreach (string name in Commands) console.DeregisterCommand(name);
+        StopNavigation();
+        RouteInterpreters.Clear();
         AgentRuntime.Registry.End(AgentStopReason.Unloaded);
+        harmony.UnpatchSelf();
+        Navigation.CharacterAgent.Trace = null;
         AgentRuntime.Registry.Log = null;
         console.NewMessage("[AdvancedAIFramework] Unloaded", Color.Red);
     }

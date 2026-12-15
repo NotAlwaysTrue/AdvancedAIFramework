@@ -16,7 +16,11 @@ internal sealed partial class AgentGroup<G, T, A>
             {
                 next = next == 0 ? registry.Time + timing.Period : next + timing.Period;
                 if (next <= registry.Time) next = registry.Time + timing.Period;
-                if (pending != null) Metrics = Metrics with { Skipped = Metrics.Skipped + 1 };
+                if (pending != null)
+                {
+                    pending.MissedPeriod = true;
+                    Metrics = Metrics with { Skipped = Metrics.Skipped + 1 };
+                }
                 else Capture(Roster);
             }
             // Async collections that became ready during Update join the same admission rotation.
@@ -97,7 +101,7 @@ internal sealed partial class AgentGroup<G, T, A>
         Metrics = Metrics with { Enqueued = Metrics.Enqueued + 1 };
     }
 
-    private void Poll(GroupRequest<G, T, A> request)
+    private void Poll(GroupRequest<G, T, A> request, float dt = 0)
     {
         var work = request.Work;
         if (collection != null) Metrics = Metrics with { ReadyMembers = collection.ReadyMembers };
@@ -143,7 +147,7 @@ internal sealed partial class AgentGroup<G, T, A>
             LastQueueMs = Stopwatch.GetElapsedTime(request.Enqueued, work.Started).TotalMilliseconds,
             LastInferenceMs = work.Duration.TotalMilliseconds
         };
-        Publish(request);
+        Publish(request, dt);
     }
 
     private void ClearPending()
@@ -203,7 +207,7 @@ internal sealed partial class AgentGroup<G, T, A>
         if (!resource) Failure(reason);
     }
 
-    private void Publish(GroupRequest<G, T, A> request)
+    private void Publish(GroupRequest<G, T, A> request, float dt)
     {
         var snapshot = request.Snapshot;
         var frame = snapshot.Frame;
@@ -267,6 +271,22 @@ internal sealed partial class AgentGroup<G, T, A>
         if (pending != request) return; // A callback may have paused or reset this group.
         if (!valid) { Reject("Resource version or master validation failed", resource: true); return; }
 
+        bool missedRenewal = request.MissedPeriod && next + 1e-8 >= plan.ExpiresAt;
+        // Budget one update each for fresh enrichment, queue admission and publication.
+        // Expiry runs before publication. Avoid opening an exclusive lease only to lose
+        // it during that window. A second late result must still be allowed to commit.
+        double renewalWindow = 3d * dt;
+        if (missedRenewal && !firstGrantDeferred && Context.ActivePlanId == null && resources != null &&
+            (enricher != null || memberQueries != 0) && plan.ExpiresAt == frame.ExpiresAt &&
+            timing.Lifetime >= timing.Period + renewalWindow && plan.ExpiresAt - registry.Time <= renewalWindow + 1e-8)
+        {
+            firstGrantDeferred = true;
+            Skip("Deferred first exclusive grant for a fresh observation");
+            next = 0;
+            return;
+        }
+
+        firstGrantDeferred = false;
         pending = null;
         published = frozen;
         activeActions = actions;
@@ -275,6 +295,9 @@ internal sealed partial class AgentGroup<G, T, A>
         foreach (var member in frozen) member.Context.ActivePlanId = frame.GroupDecisionId;
         master.OnPlanCommitted(plan);
         if (Context.ActivePlanId != frame.GroupDecisionId) return;
+        // A slow decision may have occupied every renewal slot before its deadline.
+        // Coalesce those misses into one normal admission and start a full period from there.
+        if (missedRenewal) next = 0;
         resourceVersion = master.ResourceVersion;
         Metrics = Metrics with
         {

@@ -28,6 +28,7 @@ internal sealed class GroupRequest<G, T, A>(IGroupPolicy<G, T, A> policy, GroupF
     : Request(policy, frame.GroupDecisionId, frame.ExpiresAt, timeout)
 {
     internal long Enqueued;
+    internal bool MissedPeriod;
     internal GroupSnapshot<G, T> Snapshot = null!;
     internal GroupPlan<A>? Plan;
     internal override bool Batchable => false;

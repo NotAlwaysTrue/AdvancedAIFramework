@@ -1,0 +1,382 @@
+using System.Collections.Immutable;
+using Barotrauma;
+using Barotrauma.Items.Components;
+using FarseerPhysics;
+using Microsoft.Xna.Framework;
+
+namespace AdvancedAIFramework.Navigation;
+
+public sealed partial class CharacterAgent
+{
+    private readonly Dictionary<ushort, (Item Item, Vector2 Position)> candidates = new();
+    private ImmutableArray<RouteNode> route;
+    private RouteQuery? query, retiring;
+    private NavigationProfile profile;
+    private RouteWait wait;
+    private ushort? denied;
+    private long deniedFrame, deniedVersion;
+    private bool acted, awaitingSupport;
+    private float landingY, landingTime;
+    private float bestDistance, stalled, operating;
+    private float bestGoalDistance;
+    private NavigationGoal Destination => task.Goal!.Value;
+    private Intent Stop => new(version, Motion.Stop, default);
+
+    private void StartNavigation(Intent action, ImmutableArray<RouteNode> nodes)
+    {
+        awaitingSupport = false;
+        denied = null;
+        deniedFrame = 0;
+        profile = Profile;
+        bestGoalDistance = Vector2.Distance(actor.WorldPosition, Destination.Position);
+        wait = default;
+        route = [];
+        if (action.Motion == Motion.Navigate)
+            Progress = Progress with { State = NavigationState.Waiting };
+        else
+        {
+            candidates.Clear();
+            foreach (var item in tracked.Values)
+                if (!item.Removed) candidates[item.ID] = (item, item.WorldPosition);
+            Accept(nodes);
+        }
+    }
+
+    private void StopNavigation()
+    {
+        Retire();
+        route = [];
+        candidates.Clear();
+    }
+
+    private void Retire()
+    {
+        if (query == null) return;
+        if (!query.Completed) retiring = query;
+        query.Dispose();
+        query = null;
+    }
+
+    private RouteKey Key => new(context.RoundId, context.Id, context.EpisodeId, actor.ID, generation,
+        task.Station, Destination.Version, task.ReservationVersion, Progress.Request);
+
+    private Intent Fail(string reason)
+    {
+        Progress = Progress with { State = NavigationState.Failed, Reason = reason, Arrived = false };
+        return Stop;
+    }
+
+    private Intent Replan(string reason, ushort? passage = null)
+    {
+        if ((task.Motion != Motion.Navigate && !task.AllowReplan) || Progress.Retries >= 3)
+            return Fail(reason);
+        if (passage.HasValue)
+        {
+            denied = passage;
+            deniedVersion = NavigationServices.Version;
+            deniedFrame = NavigationServices.Current?.Frame ?? 0;
+        }
+        Retire();
+        route = [];
+        profile = Profile;
+        wait = default;
+        Progress = Progress with { State = NavigationState.Replanning, Retries = Progress.Retries + 1,
+            Reason = reason, Arrived = false };
+        return Stop;
+    }
+
+    private bool SameItem(ushort id) => candidates.TryGetValue(id, out var entry) &&
+        !entry.Item.Removed && ReferenceEquals(Entity.FindEntityByID(id), entry.Item) &&
+        Vector2.DistanceSquared(entry.Item.WorldPosition, entry.Position) < 1 &&
+        (!tracked.TryGetValue(id, out var original) || ReferenceEquals(original, entry.Item));
+
+    private void Accept(ImmutableArray<RouteNode> nodes)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.Interaction is not { } op) continue;
+            if (!SameItem(op.ObjectId) || !SameItem(op.PassageId))
+            {
+                Fail("Interaction identity changed");
+                return;
+            }
+            TrackItem(candidates[op.ObjectId].Item);
+            TrackItem(candidates[op.PassageId].Item);
+        }
+        route = nodes;
+        Trace?.Invoke($"route binding={context.Id} generation={generation} request={Progress.Request} " +
+            string.Join(" ", nodes.Select(n => $"{n.Position}/{n.Action}/{n.Tags}/{n.Interaction?.ObjectId}/{n.Interaction?.PassageId}")));
+        AdvanceTo(0);
+    }
+
+    private void AdvanceTo(int index)
+    {
+        acted = false;
+        bestDistance = float.PositiveInfinity;
+        stalled = operating = 0;
+        var operation = index < route.Length ? route[index].Interaction : null;
+        Progress = Progress with { Node = index, State = NavigationState.Following,
+            ObjectId = operation?.ObjectId, PassageId = operation?.PassageId };
+    }
+
+    private Intent AwaitRoute(float dt)
+    {
+        var service = NavigationServices.Current;
+        if (query?.Replaced(service) == true)
+        {
+            query.Dispose();
+            query = null;
+            deniedFrame = 0;
+            wait = default;
+        }
+        if (service == null)
+        {
+            Progress = Progress with { QueryStatus = NavigationStatus.MissingService };
+            return Fail("Missing navigation service");
+        }
+        bool readyToSubmit = wait.Advance(dt);
+        if (wait.Expired) return Fail($"Route timeout ({Progress.QueryStatus})");
+        if (query == null)
+        {
+            // Service frame counters have different origins. Keep the refused door across
+            // a provider change, but never wait for the replacement to catch the old frame.
+            if (denied.HasValue && deniedVersion != NavigationServices.Version) deniedFrame = 0;
+            if (!readyToSubmit || retiring is { Completed: false } || (denied.HasValue && service.Frame <= deniedFrame)) return Stop;
+            retiring = null;
+            candidates.Clear();
+            foreach (var item in Item.ItemList)
+            {
+                if (item.Removed || item.ParentInventory != null) continue;
+                if (item.GetComponent<Door>() != null || item.GetComponent<Ladder>() != null ||
+                    item.GetComponent<Controller>() != null) candidates[item.ID] = (item, item.WorldPosition);
+            }
+            Progress = Progress with { State = NavigationState.Waiting, Request = Progress.Request + 1 };
+            query = new(service, Key, new(profile, actor.WorldPosition, Destination.Position, denied, deniedFrame));
+        }
+        var result = query.Read(service, Key);
+        if (result == null) return Stop;
+        Retire();
+        Progress = Progress with { QueryStatus = result.Status };
+        switch (result.Status)
+        {
+            case NavigationStatus.Success:
+                Accept(result.Nodes);
+                break;
+            case NavigationStatus.QueueFull:
+            case NavigationStatus.NotReady:
+            case NavigationStatus.BudgetExceeded:
+                wait.BackOff();
+                break;
+            default:
+                return Fail(result.Reason ?? result.Status.ToString());
+        }
+        return Stop;
+    }
+
+    private Intent StepNavigation(float dt)
+    {
+        if (Progress.State == NavigationState.Failed) return Stop;
+        if (Destination.ItemId is ushort id && (!LiveItem(id) || !Usable(tracked[id]) ||
+            Vector2.DistanceSquared(tracked[id].WorldPosition, Destination.Position) > 1))
+            return Fail("Station identity or position changed");
+        if (Profile != profile) return Replan("Capabilities changed");
+
+        if (route.IsDefaultOrEmpty) return AwaitRoute(dt);
+        if (awaitingSupport)
+        {
+            if (actor.AnimController.InWater || (!actor.IsClimbing && actor.AnimController.OnGround &&
+                Math.Abs(actor.WorldPosition.Y - landingY) < 30)) awaitingSupport = false;
+            else if (actor.WorldPosition.Y < landingY - 40 || (landingTime += dt) > 1)
+            {
+                awaitingSupport = false;
+                return Replan("Failed to land on the requested floor");
+            }
+            else return Stop;
+        }
+        while (Progress.Node < route.Length)
+        {
+            var n = route[Progress.Node];
+            if (n.SubmarineId is ushort sub && actor.Submarine?.ID != sub) return Fail("Wrong submarine");
+            if (n.Interaction is { } op)
+            {
+                if (!SameItem(op.ObjectId) || !SameItem(op.PassageId)) return Fail("Interaction identity changed");
+                if (Operate(op, dt) is { } command) return command;
+            }
+            else if (Follow(n, dt) is { } movement) return movement;
+            AdvanceTo(Progress.Node + 1);
+        }
+        if (AtStation())
+        {
+            Progress = Progress with { Arrived = true, State = Destination.Hold ? NavigationState.Holding : NavigationState.Arrived,
+                Reason = null, Retries = 0 };
+            return Stop;
+        }
+        if (Progress.Arrived) return Replan("Displaced from station");
+        if (actor.IsClimbing) return Leave(Destination.Position, dt);
+        var delta = Destination.Position - actor.WorldPosition;
+        if (delta.LengthSquared() > 64 * 64) return Replan("Projected endpoint outside station");
+        return Move(delta, actor.AnimController.InWater ? RouteAction.Swim : RouteAction.Walk, dt);
+    }
+
+    private static bool Usable(Item item) => !item.Removed && !item.IsHidden && !item.NonInteractable &&
+        !item.IsDisabled && item.ParentInventory == null && item.Condition > 0;
+
+    private bool AtStation()
+    {
+        if (actor.IsClimbing || (!actor.AnimController.InWater && !actor.AnimController.OnGround)) return false;
+        if (Destination.ItemId is ushort id)
+            return actor.CanSeeTarget(tracked[id]) && actor.CanInteractWith(tracked[id], checkLinked: false);
+        var delta = Destination.Position - actor.WorldPosition;
+        var tolerance = Math.Min(12, Destination.Tolerance);
+        if (delta.LengthSquared() > tolerance * tolerance ||
+            Hull.FindHull(Destination.Position, actor.CurrentHull) != actor.CurrentHull) return false;
+        var sim = actor.SimPosition;
+        return Submarine.CheckVisibility(sim, sim + ConvertUnits.ToSimUnits(delta)) == null;
+    }
+
+    private bool ContinuesLadder()
+    {
+        // A walkable landing may interrupt one continuous ladder in the mesh.
+        // Stay attached only if the very next operation selects that same ladder.
+        if (actor.SelectedSecondaryItem is not { } ladder || !SameItem(ladder.ID)) return false;
+        for (int i = Progress.Node; i < route.Length; i++)
+        {
+            var n = route[i];
+            if (Math.Abs(n.Position.X - ladder.WorldPosition.X) > profile.GroundedSize.X) return false;
+            if (n.Interaction is { } op)
+                return op.Method == RouteOperation.Ladder && op.ObjectId == ladder.ID;
+            if (n.Action is not (RouteAction.Walk or RouteAction.Crouch or RouteAction.Climb)) break;
+        }
+        return false;
+    }
+
+    private Intent? Follow(RouteNode n, float dt)
+    {
+        var delta = n.Position - actor.WorldPosition;
+        if (actor.IsClimbing && n.Action != RouteAction.Climb)
+        {
+            if (!ContinuesLadder()) return Leave(n.Position, dt);
+            n = n with { Action = RouteAction.Climb };
+        }
+        if (n.Action == RouteAction.Climb && !actor.IsClimbing)
+            return Replan("Lost ladder");
+        if (delta.LengthSquared() <= 18 * 18 ||
+            (n.Action == RouteAction.Climb && Math.Abs(delta.Y) <= 12) ||
+            (n.Action is RouteAction.Walk or RouteAction.Stairs or RouteAction.Crouch &&
+             Math.Abs(delta.X) < 12 && Math.Abs(delta.Y) < 55)) return null;
+        return Move(delta, n.Action, dt);
+    }
+
+    private Intent Move(Vector2 delta, RouteAction action, float dt)
+    {
+        float distance = delta.Length();
+        if (distance < bestDistance - 5)
+        {
+            bestDistance = distance;
+            stalled = 0;
+            if (!actor.IsClimbing && (actor.AnimController.OnGround || actor.AnimController.InWater) &&
+                Vector2.Distance(actor.WorldPosition, Destination.Position) < bestGoalDistance - 32)
+            {
+                bestGoalDistance = Vector2.Distance(actor.WorldPosition, Destination.Position);
+                Progress = Progress with { Retries = 0, Reason = null };
+            }
+        }
+        if ((stalled += dt) >= 2) return Replan("No movement progress");
+        if (actor.IsClimbing)
+        {
+            Progress = Progress with { State = NavigationState.Climbing };
+            return new(version, Motion.Climb, new(0, Math.Sign(delta.Y)), Target: actor.SelectedSecondaryItem?.ID);
+        }
+        if (actor.AnimController.InWater)
+            return new(version, Motion.Swim, delta / Math.Max(32, distance));
+        bool crouch = action == RouteAction.Crouch;
+        // Stair contact depends on upward input even if the mesh selected a crouched posture.
+        float vertical = action == RouteAction.Drop ? -1 : delta.Y > 20 ? 1 :
+            action == RouteAction.Stairs && delta.Y < -20 ? -1 : 0;
+        var direction = new Vector2(Math.Clamp(delta.X / 32, -1, 1), vertical);
+        return new(version, action == RouteAction.Drop ? Motion.Drop : Motion.Walk, direction, Crouch: crouch);
+    }
+
+    private Intent Leave(Vector2 landing, float dt)
+    {
+        float shift = actor.AnimController.InWater ? 0 : 20;
+        float dy = landing.Y + shift - actor.WorldPosition.Y;
+        if (Math.Abs(dy) > 6) return Move(new(0, dy), RouteAction.Climb, dt);
+        Progress = Progress with { State = NavigationState.Leaving };
+        if ((operating += dt) > 2) return Replan("Unable to leave ladder");
+        if (actor.SelectedSecondaryItem is not { } ladder || !LiveItem(ladder.ID)) return Replan("Ladder replaced");
+        if (!actor.AnimController.InWater)
+        {
+            var sim = actor.SimPosition;
+            float height = ConvertUnits.ToSimUnits(profile.GroundCenterHeight);
+            if (Submarine.CheckVisibility(sim, sim + Vector2.UnitY * height * .65f) != null ||
+                Submarine.PickBody(sim - Vector2.UnitY * height * .7f, sim - Vector2.UnitY * height * 1.25f,
+                    collisionCategory: Physics.CollisionWall | Physics.CollisionPlatform) == null) return Stop;
+        }
+        landingY = landing.Y;
+        landingTime = 0;
+        awaitingSupport = true;
+        return new(version, Motion.Stop, default, Interaction: Interaction.Release, Target: ladder.ID, Sequence: lastSequence + 1);
+    }
+
+    private Intent? Operate(RouteInteraction op, float dt)
+    {
+        var item = tracked[op.ObjectId];
+        var delta = op.Position - actor.WorldPosition;
+        var movement = actor.IsClimbing ? RouteAction.Climb : RouteAction.Walk;
+        if (op.Method == RouteOperation.Ladder)
+        {
+            if (item.GetComponent<Ladder>() == null || !Usable(item) || !actor.CanClimb) return Replan("Ladder unavailable");
+            if (actor.SelectedSecondaryItem == item && actor.IsClimbing) return null;
+            if (Math.Abs(delta.X) > 14 || !actor.CanInteractWith(item, checkLinked: false)) return Move(delta, movement, dt);
+            if ((operating += dt) > 2) return Replan("Ladder selection failed");
+            if (acted || actor.SelectedSecondaryItem == item) return Stop;
+        }
+        else
+        {
+            var door = tracked[op.PassageId].GetComponent<Door>();
+            if (door?.LinkedGap is not { Removed: false } gap || gap.ConnectedDoor != door ||
+                gap.IsDisabled || door.Impassable) return Replan("Invalid passage", op.PassageId);
+            if ((door.IsFullyOpen || door.IsBroken) && gap.Open > .95f) return null;
+            if (!acted && !door.IsOpen)
+            {
+                if (!Usable(item) || door.IsJammed || door.IsStuck || !Connected(item, door, op.Method))
+                    return Replan("Door access denied", op.PassageId);
+                if (delta.LengthSquared() > 20 * 20 || !actor.CanInteractWith(item, checkLinked: false))
+                    return Move(delta, movement, dt);
+            }
+            if ((operating += dt) >= 3) return Replan("Door operation timeout", op.PassageId);
+            if (acted || door.IsOpen || door.IsBroken) return Stop;
+        }
+        acted = true;
+        Progress = Progress with { State = NavigationState.Operating };
+        return new(version, Motion.Stop, default, Interaction: Interaction.Select, Target: item.ID, Sequence: lastSequence + 1);
+    }
+
+    private bool ValidateInteraction(ushort id)
+    {
+        if (!Navigating(task.Motion) || intent.Interaction != Interaction.Select) return true;
+        if (!SameItem(id) || !Usable(tracked[id]) || Progress.PassageId is not ushort passage || !SameItem(passage))
+            return false;
+        var op = route[Progress.Node].Interaction!.Value;
+        if (op.Method == RouteOperation.Ladder) return actor.CanClimb && actor.SelectedSecondaryItem != tracked[id];
+        return tracked[passage].GetComponent<Door>() is
+            { IsOpen: false, IsBroken: false, IsJammed: false, IsStuck: false, Impassable: false,
+              LinkedGap: { Removed: false, IsDisabled: false } } door &&
+            Connected(tracked[id], door, op.Method);
+    }
+
+    private bool Connected(Item item, Door door, RouteOperation method)
+    {
+        if (method == RouteOperation.Manual)
+            return door.Item == item && door.HasIntegratedButtons && door.ToggleWhenClicked && door.HasRequiredItems(actor, false);
+        if (method is not (RouteOperation.Button or RouteOperation.Controller) || door.Item.Connections == null ||
+            item.GetComponent<Controller>() is not { } button || button.IsOutOfPower() || !button.HasRequiredItems(actor, false))
+            return false;
+        var output = button.IsToggle && button.State ? button.FalseOutput : button.Output;
+        if (string.IsNullOrEmpty(output) || output == "0") return false;
+        return door.Item.Connections.Any(input => !input.IsOutput && input.Name is "toggle" or "set_state" &&
+            !(button.IsToggle && input.Name == "toggle") && input.Recipients.Any(source =>
+                source.IsOutput && source.Item == item && source.Name is "signal_out" or "trigger_out"));
+    }
+}

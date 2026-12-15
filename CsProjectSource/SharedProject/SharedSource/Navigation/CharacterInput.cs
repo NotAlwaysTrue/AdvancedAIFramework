@@ -1,0 +1,242 @@
+using AdvancedAIFramework.API;
+using Barotrauma;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+
+namespace AdvancedAIFramework.Navigation;
+
+public sealed partial class CharacterAgent
+{
+    // The stamp outlives an individual binding. A replacement cannot write again in the same tick.
+    private sealed class Stamp
+    {
+        public long Round, Step, Generation;
+        public bool Driven;
+        public bool Current => AgentRuntime.IsRunning && Round == AgentRuntime.Metrics.RoundId && Step == AgentRuntime.Registry.Step;
+    }
+    private static readonly ConditionalWeakTable<AIController, Stamp> Writes = new();
+    private bool ownsMove, ownsDown, ownsCrouch, ownsUse;
+    private Vector2 applied;
+    private Item? selected;
+
+    private bool CanWrite => ready && generation != 0 && AgentRuntime.IsRunning && Owns && Able &&
+        preparedStep == AgentRuntime.Registry.Step && context.SimulationStep == preparedStep &&
+        (context.GroupId == null || context.ActivePlanId.HasValue && context.ActivePlanId == Progress.PlanId) &&
+        task.Version == version && Active.GetValueOrDefault(controller) == this &&
+        (task.Goal?.ItemId is not { } id || LiveItem(id));
+
+    private bool Claim(Stamp stamp)
+    {
+        if (!CanWrite || stamp.Current) return false;
+        stamp.Round = context.RoundId;
+        stamp.Step = preparedStep;
+        stamp.Generation = generation;
+        stamp.Driven = false;
+        return true;
+    }
+
+    private void Interact()
+    {
+        if (intent.Interaction != Interaction.HoldUse && ownsUse)
+        { ReleaseKey(InputType.Use); ownsUse = false; }
+        if (intent.Interaction == Interaction.None) return;
+        if (intent.Interaction != Interaction.HoldUse && intent.Sequence <= lastSequence) return;
+        lastSequence = Math.Max(lastSequence, intent.Sequence);
+        if (intent.Interaction == Interaction.Release)
+        {
+            if (intent.Target == null || selected?.ID == intent.Target) Deselect();
+            return;
+        }
+        if (intent.Target is not { } id || !LiveItem(id) || !actor.CanInteract || !ValidateInteraction(id) ||
+            !actor.CanInteractWith(tracked[id], false) || !tracked[id].IsInteractable(actor))
+        { feedback = "denied"; if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; } return; }
+        var item = tracked[id];
+        if (intent.Interaction == Interaction.HoldUse)
+        {
+            if (actor.SelectedItem == item || actor.SelectedSecondaryItem == item)
+            { actor.SetInput(InputType.Use, false, true); ownsUse = true; }
+            else if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; }
+            return;
+        }
+        Attempts++;
+        bool select = intent.Interaction == Interaction.Select;
+        bool alreadySelected = actor.SelectedItem == item || actor.SelectedSecondaryItem == item;
+        bool ok = item.TryInteract(actor, forceSelectKey: select, forceUseKey: !select);
+        if (!CanWrite) return;
+        if (!alreadySelected && (actor.SelectedItem == item || actor.SelectedSecondaryItem == item)) selected = item;
+        feedback = selected == item ? "selected" : ok ? "attempted" : "rejected";
+    }
+
+    private void Drive(float dt)
+    {
+        var anim = actor.AnimController;
+        var d = intent.Direction;
+        switch (intent.Motion)
+        {
+            case Motion.Stop: d = Vector2.Zero; break;
+            case Motion.Walk when !anim.CanWalk: d = Vector2.Zero; break;
+            case Motion.Swim when !anim.InWater: d = Vector2.Zero; break;
+            case Motion.Climb:
+                d = actor.CanClimb && actor.IsClimbing && intent.Target is { } id && LiveItem(id) &&
+                    actor.SelectedSecondaryItem == tracked[id] ? new Vector2(0, Math.Sign(d.Y)) : Vector2.Zero;
+                break;
+            case Motion.Drop: d.Y = -1; break;
+        }
+        if (!anim.InWater && anim is HumanoidAnimController human)
+        {
+            // In simple physics UpdateAnim returns before ticking its swim-to-walk latch.
+            // Let the native collider and rotation code handle the resulting dry posture.
+            if (intent.Motion == Motion.Walk && human.SimplePhysicsEnabled && human.swimming &&
+                human.OnGround && human.CanWalk && actor.CanMove && !human.Frozen &&
+                human.Anim == AnimController.Animation.None && !human.AnimationTestPose)
+            {
+                human.swimmingStateLockTimer -= dt;
+                if (human.swimmingStateLockTimer <= 0)
+                {
+                    human.swimming = false;
+                    human.swimmingStateLockTimer = .5f;
+                }
+            }
+            if (Math.Abs(d.X) > .1f) human.TargetDir = d.X > 0 ? Direction.Right : Direction.Left;
+            human.Crouching = intent.Crouch;
+            ownsCrouch = intent.Crouch;
+        }
+        anim.IgnorePlatforms = ownsDown = intent.Motion == Motion.Drop ||
+            (actor.IsClimbing && selected != null && actor.SelectedSecondaryItem == selected);
+        applied = actor.ApplyMovementLimits(d, anim.GetCurrentSpeed(intent.Run && actor.CanRun));
+        anim.TargetMovement = applied;
+        ownsMove = true;
+        Commands++;
+        LastExecutedPlanId = context.ActivePlanId;
+        LastExecutionStep = context.SimulationStep;
+    }
+
+    private void Deselect()
+    {
+        if (selected == null) return;
+        if (actor.SelectedSecondaryItem == selected)
+        {
+            if (actor.IsClimbing) actor.StopClimbing();
+            else actor.SelectedSecondaryItem = null;
+        }
+        if (actor.SelectedItem == selected) actor.SelectedItem = null;
+        selected = null;
+    }
+
+    private void ReleaseKey(InputType key)
+    {
+        if (actor.IsKeyDown(key) && !actor.IsKeyHit(key)) actor.SetInput(key, false, false);
+    }
+
+    private void Release()
+    {
+        if (Owns && AgentRuntime.Registry.Authority() && Active.GetValueOrDefault(controller) == this)
+        {
+            var anim = actor.AnimController;
+            if (ownsMove && anim.TargetMovement == applied) anim.TargetMovement = Vector2.Zero;
+            if (ownsDown) anim.IgnorePlatforms = false;
+            if (ownsUse) ReleaseKey(InputType.Use);
+            if (ownsCrouch)
+            {
+                ReleaseKey(InputType.Crouch);
+                if (anim is HumanoidAnimController human) human.Crouching = false;
+            }
+            Deselect();
+        }
+        ownsCrouch = ownsMove = ownsDown = ownsUse = false;
+        selected = null;
+        LogWrite("release");
+    }
+
+    private void LogWrite(string stage)
+    {
+        if (Trace == null || actor.Removed) return;
+        var anim = actor.AnimController;
+        Trace($"step={AgentRuntime.Registry.Step} group={context.GroupId} binding={context.Id} episode={context.EpisodeId} " +
+            $"actor={actor.ID} plan={context.ActivePlanId} station={Progress.Station} lease={Progress.ReservationVersion} " +
+            $"generation={Progress.Generation} request={Progress.Request} node={Progress.Node} object={Progress.ObjectId} " +
+            $"passage={Progress.PassageId} state={Progress.State} writer={stage} vanilla={stage == "vanilla"} " +
+            $"motion={intent.Motion} move={anim.TargetMovement} crouch={(anim as HumanoidAnimController)?.Crouching} " +
+            $"drop={anim.IgnorePlatforms} use={actor.IsKeyDown(InputType.Use)} selected={actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID} " +
+            $"attempts={Attempts} feedback={feedback} reason={Progress.Reason}");
+    }
+
+    private void FailControl(Exception error)
+    {
+        fault = true;
+        Progress = Progress with { State = NavigationState.Failed, Reason = error.Message };
+        OnActionInvalidated();
+        AgentRuntime.Registry.Log?.Invoke($"#{context.Id} {error.Message}");
+    }
+
+    [HarmonyPatch(typeof(Character), nameof(Character.Control), typeof(float), typeof(Camera))]
+    private static class InputPatch
+    {
+        static void Prefix(Character __instance)
+        {
+            if (__instance.AIController is not { } ai || !Active.TryGetValue(ai, out var a) || a.actor != __instance) return;
+            try
+            {
+                if (!a.Claim(Writes.GetOrCreateValue(ai))) return;
+                if (a.ownsCrouch || a.intent.Crouch)
+                {
+                    a.actor.SetInput(InputType.Crouch, false, a.intent.Crouch);
+                    a.ownsCrouch = a.intent.Crouch;
+                }
+                a.Interact();
+                a.LogWrite("input");
+            }
+            catch (Exception ex) { a.FailControl(ex); }
+        }
+    }
+
+    // Replace the virtual call at its caller so other mods' controller postfixes cannot run on an AAF tick.
+    [HarmonyPatch(typeof(AICharacter), nameof(AICharacter.Update), typeof(float), typeof(Camera))]
+    private static class ControllerPatch
+    {
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var update = AccessTools.Method(typeof(AIController), nameof(AIController.Update), [typeof(float)]);
+            var dispatch = AccessTools.Method(typeof(ControllerPatch), nameof(Dispatch));
+            int replaced = 0;
+            foreach (var instruction in instructions)
+            {
+                if (instruction.Calls(update))
+                {
+                    instruction.opcode = OpCodes.Call;
+                    instruction.operand = dispatch;
+                    replaced++;
+                }
+                yield return instruction;
+            }
+            if (replaced != 1) throw new InvalidOperationException($"Expected one AI controller update, found {replaced}.");
+        }
+
+        private static void Dispatch(AIController ai, float dt)
+        {
+            if (!Active.TryGetValue(ai, out var a))
+            {
+                if (!Writes.TryGetValue(ai, out var last) || !last.Current) ai.Update(dt);
+                return;
+            }
+            var stamp = Writes.GetOrCreateValue(ai);
+            if (!stamp.Current && !a.Claim(stamp))
+            {
+                ai.Update(dt);
+                a.LogWrite("vanilla");
+                return;
+            }
+            if (stamp.Driven || stamp.Generation != a.generation || !a.CanWrite) return;
+            stamp.Driven = true;
+            try
+            {
+                a.Drive(dt);
+                a.ready = false;
+                a.LogWrite("AAF");
+            }
+            catch (Exception ex) { a.FailControl(ex); }
+        }
+    }
+}

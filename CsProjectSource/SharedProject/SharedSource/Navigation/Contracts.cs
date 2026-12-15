@@ -1,0 +1,138 @@
+using System.Collections.Immutable;
+using Microsoft.Xna.Framework;
+
+namespace AdvancedAIFramework.Navigation;
+
+public readonly record struct NavigationProfile(Vector2 GroundedSize, Vector2 SwimSize, Vector2 CrouchSize,
+    float GroundCenterHeight, float CrouchCenterHeight, bool CanWalk, bool CanSwim, bool CanCrouch,
+    bool CanClimb, bool CanInteract, float InteractionRange, string Species);
+
+public enum NavigationStatus
+{
+    Success, NotReady, InvalidInput, NoProjection, Unreachable, QueueFull, BudgetExceeded,
+    Cancelled, RoundEnded, InternalError, MissingService, Denied
+}
+public enum RouteOperation { None, Manual, Button, Controller, Ladder }
+public enum RouteAction { Walk, Swim, Steer, Climb, Stairs, Drop, Door, BreakDoor, Breach, Dock, Ascend, Crouch }
+[Flags]
+public enum RouteTag : ushort
+{
+    None = 0, Walk = 1, Climb = 2, Swim = 4, Floor = 8, Platform = 16, Stairs = 32,
+    Sea = 64, Exterior = 128, Terrain = 256
+}
+public readonly record struct RouteInteraction(RouteOperation Method, Vector2 Position, ushort ObjectId, ushort PassageId);
+public readonly record struct RouteNode(Vector2 Position, long FaceId, RouteTag Tags, RouteAction Action,
+    ushort? SubmarineId = null, ushort? HullId = null, RouteInteraction? Interaction = null, float Cost = 0);
+
+public readonly record struct NavigationRequest(NavigationProfile Profile, Vector2 Start, Vector2 End,
+    ushort? DeniedPassage = null, long DeniedFrame = 0);
+public readonly record struct NavigationCost(NavigationStatus Status, long RoundId, long SubmitFrame, long SnapshotFrame,
+    float Cost = float.PositiveInfinity, Vector2? Point = null);
+public sealed record NavigationResult(NavigationStatus Status, long RoundId, long SubmitFrame, long SnapshotFrame,
+    float Cost = float.PositiveInfinity, Vector2? Point = null)
+{
+    public ImmutableArray<RouteNode> Nodes { get; init; } = [];
+    public string? Reason { get; init; }
+}
+
+public interface INavigationService
+{
+    long RoundId { get; }
+    long Frame { get; }
+    Task<NavigationCost[]> CostsAsync(IReadOnlyList<NavigationRequest> requests, CancellationToken token);
+    Task<NavigationResult> FindPathAsync(NavigationRequest request, CancellationToken token);
+}
+
+public static class NavigationServices
+{
+    private static readonly object Gate = new();
+    private static INavigationService? preferred, fallback;
+    private static Action<bool>? suspend;
+    private static long version;
+    public static INavigationService? Current { get { lock (Gate) return preferred ?? fallback; } }
+    public static long Version { get { lock (Gate) return version; } }
+
+    internal static void SetDefault(INavigationService? service, Action<bool>? onSuspend)
+    {
+        lock (Gate)
+        {
+            suspend?.Invoke(true);
+            fallback = service;
+            suspend = onSuspend;
+            if (preferred != null) suspend?.Invoke(true);
+            else version++;
+        }
+    }
+
+    public static IDisposable Register(INavigationService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        lock (Gate)
+        {
+            if (preferred != null || service == fallback)
+                throw new InvalidOperationException("A navigation service is already registered.");
+            suspend?.Invoke(true);
+            preferred = service;
+            version++;
+            return new Registration(service);
+        }
+    }
+
+    private sealed class Registration(INavigationService service) : IDisposable
+    {
+        private int released;
+        public void Dispose()
+        {
+            lock (Gate)
+            {
+                if (released != 0 || preferred != service) return;
+                released = 1;
+                preferred = null;
+                suspend?.Invoke(false);
+                version++;
+            }
+        }
+    }
+}
+
+public enum Motion { Stop, Walk, Swim, Climb, Drop, FollowPath, Navigate, FollowRoute }
+public enum Interaction { None, Select, Use, HoldUse, Release }
+public enum NavigationState
+{
+    Idle, Basic, Waiting, Following, Operating, Climbing, Leaving, Replanning, Arrived, Holding, Failed, Cancelled
+}
+public readonly record struct NavigationGoal(Vector2 Position, long Version, ushort? ItemId = null,
+    float Tolerance = 12, bool Hold = true);
+public readonly record struct NavigationProgress
+{
+    public long Generation { get; init; }
+    public long Request { get; init; }
+    public long? PlanId { get; init; }
+    public string? Station { get; init; }
+    public long ReservationVersion { get; init; }
+    public long GoalVersion { get; init; }
+    public NavigationState State { get; init; }
+    public int Node { get; init; }
+    public ushort? ObjectId { get; init; }
+    public ushort? PassageId { get; init; }
+    public NavigationStatus? QueryStatus { get; init; }
+    public int Retries { get; init; }
+    public string? Reason { get; init; }
+    public bool Arrived { get; init; }
+}
+public readonly record struct Snapshot(int Version, Vector2 Position, Vector2 Goal, bool InWater,
+    bool Climbing, ushort? Target, ushort? Selected, int Node, string Feedback)
+{
+    public bool Available { get; init; } = true;
+    public int Skill { get; init; }
+    public NavigationProfile Profile { get; init; }
+    public NavigationProgress Progress { get; init; }
+}
+public readonly record struct Intent(int Version, Motion Motion, Vector2 Direction, bool Run = false,
+    bool Crouch = false, Interaction Interaction = Interaction.None, ushort? Target = null, long Sequence = 0)
+{
+    public NavigationGoal? Goal { get; init; }
+    public string? Station { get; init; }
+    public long ReservationVersion { get; init; }
+    public bool AllowReplan { get; init; }
+}

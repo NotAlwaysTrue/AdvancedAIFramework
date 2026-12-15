@@ -63,8 +63,7 @@ Refs/*
 # Machine specific build settings (copy UserBuildData.props.example)
 UserBuildData.props
 
-# Local plans, test projects and acceptance records
+# Local test projects, plans and results
 /.local/
+/Tests/
 /AdvancedAIFramework-Plan.md
-/Tests/*
-!/Tests/Groups/

@@ -20,6 +20,7 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
     private GroupCollection<G, T>? collection;
     private int attaching, memberQueries;
     private double next, expires;
+    private bool firstGrantDeferred;
     private long resourceVersion;
 
     internal AgentGroup(AgentRegistry registry, GroupContext context, IGroupAgent<G, T, A> master,
@@ -119,6 +120,7 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
     {
         Context.RosterVersion++;
         bound = roster = null;
+        firstGrantDeferred = false;
         next = 0;
         Cancel(reason.ToString());
         Revoke(reason);
@@ -204,7 +206,7 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
                 if (registry.Time >= expires) Revoke(GroupInvalidation.Expired);
                 else if (master.ResourceVersion != resourceVersion) Revoke(GroupInvalidation.ResourcesChanged);
             }
-            if (Running && pending != null) Poll(pending);
+            if (Running && pending != null) Poll(pending, dt);
             // Publication, including every ApplyAction call, precedes the first simulation callback.
             foreach (var member in published)
             {
