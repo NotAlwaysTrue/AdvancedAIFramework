@@ -3,6 +3,7 @@
 AdvancedAIFramework (AAF) runs agents in Barotrauma using C#, .NET 8 and [BaroPlugin](https://github.com/NotAlwaysTrue/BaroPlugin/tree/e10e489b8991b565e7ce47877abc2c54ebfcd0ca). Decisions run in the local simulation in single player and on the server in multiplayer. AAF starts with no agents and leaves characters under their existing controllers. Your mod supplies the policy, training logic, character controls and navigation it needs.
 
 - [Public interfaces](CsProjectSource/SharedProject/SharedSource/API/Contracts.cs) and [runtime API](CsProjectSource/SharedProject/SharedSource/API/AgentRuntime.cs)
+- [Centralized decisions](GROUPS.md) and [group contracts](CsProjectSource/SharedProject/SharedSource/API/GroupContracts.cs)
 - [Standalone mod template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) for character control and PathFindingOverhaul navigation
 
 ## Build and enable AAF
@@ -46,7 +47,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="1.0.0" PrivateAssets="all" />
+                  Version="1.1.0" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.
@@ -89,6 +90,12 @@ sealed class Demo : IAgent<int, int>
 5. **Apply actions.** AAF calls `ApplyAction` once per successful decision. Implement `ISimulationAgent` to receive `OnSimulationStep` each step while the action is valid. Its lifetime starts at observation time. Skips and failures do not extend it. Expiration, pause, episode changes and detachment trigger `OnActionInvalidated` once for any active action. Clear inputs and pending one-shot operations there. Pausing keeps the binding. Calling `Dispose()` releases it.
 6. **Manage episodes.** Use `StartEpisode()`, `ResetEpisode()` and `EndEpisode()` to drive optional `IEpisodeAgent` callbacks. Reset advances the episode number and leaves the episode active. When stopping, AAF ends any open episode before calling `OnDetached`. Your mod controls any changes to the game world.
 
+### Centralized decisions
+
+Use `AgentRuntime.TryCreateGroup` when the policy needs a complete team snapshot or must assign a resource to one member. The master collects shared state. Every member keeps its own target, binding ID and episode. AAF joins the required inputs from one simulation step, schedules one policy call and validates the entire plan before delivering any actions. All members switch to the new plan before the first simulation callback.
+
+The first release supports `Centralized` and `RequireAll`. Each group uses one queue position regardless of `MaxBatchSize`. See the [group guide](GROUPS.md) for an example, timing limits, validation and tests. The template adds `mycrew_team <horizontalDistance> <botId> <botId> ...` for a shared station in an open compartment.
+
 ### Scheduling and resource limits
 
 | Setting | Default | Behavior |
@@ -101,7 +108,7 @@ sealed class Demo : IAgent<int, int>
 | MaxConcurrency | max(1, logical CPU count / 2) | Limits simultaneous policy calls. |
 | MaxBatchSize | 32 | Limits the number of requests per batch for one policy. |
 
-Set timing and failure limits with `AgentOptions`. Change global limits with `AgentRuntime.Configure(new RuntimeOptions { ... })` when there are no bindings or running tasks.
+Set timing and failure limits with `AgentOptions` or `GroupOptions`. Change global limits with `AgentRuntime.Configure(new RuntimeOptions { ... })` when there are no bindings, groups or running tasks.
 
 Each agent can have one decision in flight. When one member leaves a batch, AAF discards its result. The shared call is cancelled when all members leave or the batch times out. A task that ignores cancellation keeps its slot and exclusive access to the policy until it exits. Honor cancellation tokens to keep slots available. The game thread continues without waiting for those tasks. Keep synchronous callbacks short.
 
@@ -119,11 +126,11 @@ Run these commands in the local single-player or server console.
 
 | Command | Result |
 |---|---|
-| `aaf_list` | Lists binding IDs, owners, target types, reference tags and states. |
+| `aaf_list` | Lists group and binding IDs, membership, owners, target types, reference tags and states. |
 | `aaf_status` | Shows the round, simulation time, runtime settings and queue status. |
-| `aaf_stats` | Shows global counters and the latest query, inference and end-to-end times in milliseconds per binding. |
-| `aaf_info <id>` | Shows binding details and the last error. |
-| `aaf_pause <id>` | Cancels outstanding requests and pauses the agent. |
-| `aaf_resume <id>` | Resumes the agent and collects a fresh observation. |
+| `aaf_stats` | Shows global, group and binding counters and timings. |
+| `aaf_info <id>` | Shows binding or group details and the last error or skip reason. |
+| `aaf_pause <id>` | Cancels outstanding requests and pauses the agent or group. |
+| `aaf_resume <id>` | Resumes the agent or group and collects a fresh observation. |
 
 Code can inspect the same information through `AgentRuntime.List()`, `AgentRuntime.Find(id)`, `AgentRuntime.Metrics` and the handle's `Metrics` property. Global counters span all rounds since the plugin loaded.

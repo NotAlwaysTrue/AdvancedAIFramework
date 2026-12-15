@@ -66,4 +66,5 @@ UserBuildData.props
 # Local plans, test projects and acceptance records
 /.local/
 /AdvancedAIFramework-Plan.md
-/Tests/
+/Tests/*
+!/Tests/Groups/

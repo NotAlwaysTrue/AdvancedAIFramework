@@ -23,7 +23,10 @@ public interface IEpisodeAgent
 }
 
 public enum ObservationStatus { Ready, Skip, Cancelled, Failed }
-public readonly record struct ObservationResult<T>(ObservationStatus Status, T Observation);
+public readonly record struct ObservationResult<T>(ObservationStatus Status, T Observation)
+{
+    public string? Reason { get; init; }
+}
 
 public interface IObservationEnricher<T>
 {
@@ -44,7 +47,11 @@ public interface IBatchPolicy<TObservation, TAction> : IPolicy<TObservation, TAc
 
 public enum AgentStopReason { Released, InvalidTarget, Faulted, RoundEnded, ContentReloaded, Unloaded, AuthorityLost }
 public enum AgentState { Attaching, Running, Paused, Stopped }
-public enum BindError { None, NoRound, NoAuthority, InvalidArgument, TargetOccupied, InvalidTarget, AttachFailed, WrongThread, AgentOccupied }
+public enum BindError
+{
+    None, NoRound, NoAuthority, InvalidArgument, TargetOccupied, InvalidTarget, AttachFailed,
+    WrongThread, AgentOccupied, GroupFull, GroupStopped, QueryBudgetExceeded
+}
 
 public sealed record AgentOptions
 {
@@ -79,6 +86,10 @@ public sealed class AgentContext
     public long EpisodeId { get; internal set; }
     public bool InEpisode { get; internal set; }
     public double SimulationTime { get; internal set; }
+    public long SimulationStep { get; internal set; }
+    public long? GroupId { get; internal init; }
+    /// <summary>The committed group decision, or null when no group action is active.</summary>
+    public long? ActivePlanId { get; internal set; }
 }
 
 public readonly record struct AgentMetrics(long Applied, long Skipped, long Expired, long Failures,

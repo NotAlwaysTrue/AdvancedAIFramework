@@ -5,9 +5,11 @@ using AdvancedAIFramework.Scheduling;
 namespace AdvancedAIFramework.Runtime;
 
 internal abstract class AgentInstance(AgentRegistry registry, object target, AgentContext context,
-    object agent, AgentOptions options) : IAgentHandle
+    object agent, AgentOptions options, IRuntimeGroup? group) : IAgentHandle, IScheduled
 {
     internal readonly object Target = target;
+    internal readonly IRuntimeGroup? Group = group;
+    internal GroupMemberKey Key => new(Id, Context.EpisodeId);
     internal object Agent => agent;
     protected readonly AgentRegistry Registry = registry;
     protected readonly AgentOptions Options = options;
@@ -42,24 +44,48 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
         catch (Exception ex) { Fail(ex.Message, fatal: true); return false; }
     }
 
-    internal void Update(float dt)
+    internal void Refresh()
     {
         if (State == AgentState.Stopped) return;
         Context.SimulationTime = Registry.Time;
+        Context.SimulationStep = Registry.Step;
         try
         {
-            if (!Registry.ValidTarget(Target) || !Valid) { Stop(AgentStopReason.InvalidTarget); return; }
+            if (!Registry.ValidTarget(Target) || !Valid) Stop(AgentStopReason.InvalidTarget);
+        }
+        catch (Exception ex) { Fail(ex.Message, fatal: true); }
+    }
+
+    public void Update(float dt)
+    {
+        Refresh();
+        try
+        {
             if (Pending is { Cancelled: true } cancelled && cancelled.Work?.Completion.IsCompleted != false)
                 Pending = null;
             if (!Running) return;
             if (action && Registry.Time >= Expires) Invalidate();
             if (Running && Pending is { Cancelled: false }) Poll();
-            if (Running && action && agent is ISimulationAgent sim) sim.OnSimulationStep(dt);
+            Execute(dt);
         }
         catch (Exception ex) { Fail(ex.Message, fatal: true); }
     }
 
-    internal void Schedule()
+    internal void Execute(float dt)
+    {
+        if (!Running || !action || agent is not ISimulationAgent sim) return;
+        try { sim.OnSimulationStep(dt); }
+        catch (Exception ex) { Fail(ex.Message, fatal: true); }
+    }
+
+    internal void Revoke()
+    {
+        Context.ActivePlanId = null;
+        try { Invalidate(); }
+        catch (Exception ex) { Fail(ex.Message, fatal: true); }
+    }
+
+    public void Schedule()
     {
         if (!Running || Registry.Time + 1e-8 < next) return;
         next = next == 0 ? Registry.Time + Options.Period : next + Options.Period;
@@ -74,14 +100,16 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
         catch (Exception ex) { Pending = null; Fail(ex.Message); }
     }
 
-    protected void Deliver(Action apply, Request request)
+    protected bool Deliver<T, A>(IAgent<T, A> receiver, A value, Request request)
     {
         action = true;
         Expires = request.Expires;
-        try { apply(); }
-        catch (Exception ex) { Safe(Invalidate); Fail(ex.Message); return; }
+        try { receiver.ApplyAction(value); }
+        catch (Exception ex) { Safe(Invalidate); Fail(ex.Message); return false; }
+        if (Group != null && (!Running || !action)) return false;
         Stats = Stats with { Applied = Stats.Applied + 1, ConsecutiveFailures = 0,
             LastEndToEndMs = Stopwatch.GetElapsedTime(request.Created).TotalMilliseconds };
+        return true;
     }
 
     protected void Skip() => Stats = Stats with { Skipped = Stats.Skipped + 1 };
@@ -116,7 +144,12 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
         Registry.CheckThread();
         if (transitioning || State is AgentState.Stopped or AgentState.Attaching) return false;
         transitioning = true;
-        try { change(); return State != AgentState.Stopped; }
+        try
+        {
+            change();
+            if (State != AgentState.Stopped) Group?.MemberChanged(this);
+            return State != AgentState.Stopped;
+        }
         catch (Exception ex) { Fail(ex.Message, fatal: true); return false; }
         finally { transitioning = false; }
     }
@@ -156,6 +189,7 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
         if (State == AgentState.Stopped) return;
         State = AgentState.Stopped;
         StopReason = reason;
+        Group?.MemberChanged(this);
         Safe(Clear);
         Safe(CloseEpisode);
         Safe(() => Detached(reason));
@@ -169,9 +203,40 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
 }
 
 internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, AgentContext context,
-    IAgent<T,A> agent, IPolicy<T,A> policy, AgentOptions options, IObservationEnricher<T>? enricher)
-    : AgentInstance(registry, target, context, agent, options)
+    IAgent<T,A> agent, IPolicy<T,A>? policy, AgentOptions options, IObservationEnricher<T>? enricher,
+    IRuntimeGroup? group)
+    : AgentInstance(registry, target, context, agent, options, group)
 {
+    internal IObservationEnricher<T>? Enricher => enricher;
+    internal bool Capture(out GroupMember<T> member)
+    {
+        try
+        {
+            if (!Registry.ValidTarget(Target))
+            {
+                member = default;
+                Stop(AgentStopReason.InvalidTarget);
+                return false;
+            }
+            member = new(Key, ++Context.DecisionId, agent.Observe());
+            return Running && member.Observation is not null;
+        }
+        catch (Exception ex)
+        {
+            member = default;
+            Fail(ex.Message);
+            return false;
+        }
+    }
+
+    internal bool Apply(A action, Request request) => Deliver(agent, action, request);
+
+    internal bool CanExecute(GroupAction<A> action)
+    {
+        try { return agent is not IGroupActionValidator<A> guard || guard.CanExecute(action); }
+        catch (Exception ex) { Fail(ex.Message, fatal: true); return false; }
+    }
+
     private bool enriching;
     private ObservationResult<T> result;
     protected override void Attached() => agent.OnAttached(Context);
@@ -180,7 +245,7 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
 
     protected override void Observe()
     {
-        var request = new Request<T,A>(policy, Context.DecisionId, Registry.Time + Options.Lifetime, Options.InferenceTimeout);
+        var request = new Request<T,A>(policy!, Context.DecisionId, Registry.Time + Options.Lifetime, Options.InferenceTimeout);
         Pending = request;
         request.Observation = agent.Observe();
         if (request.Cancelled) return;
@@ -239,7 +304,7 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
             return;
         }
         Pending = null;
-        if (!enriching) Deliver(() => agent.ApplyAction(request.Action), request);
+        if (!enriching) Apply(request.Action, request);
         else if (result.Status is ObservationStatus.Skip or ObservationStatus.Cancelled) Skip();
         else Fail("Observation failed");
     }

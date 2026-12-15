@@ -23,6 +23,23 @@ internal abstract class Request(object policy, long sequence, double expires, Ti
     }
 }
 
+// A frozen roster always occupies exactly one queue position and one policy invocation.
+internal sealed class GroupRequest<G, T, A>(IGroupPolicy<G, T, A> policy, GroupFrame frame, TimeSpan timeout)
+    : Request(policy, frame.GroupDecisionId, frame.ExpiresAt, timeout)
+{
+    internal long Enqueued;
+    internal GroupSnapshot<G, T> Snapshot = null!;
+    internal GroupPlan<A>? Plan;
+    internal override bool Batchable => false;
+
+    internal override async Task Infer(Request[] group, CancellationToken token)
+    {
+        if (Volatile.Read(ref Cancelled)) return;
+        token.ThrowIfCancellationRequested();
+        Plan = await ((IGroupPolicy<G, T, A>)Policy).DecideGroupAsync(Snapshot, token).ConfigureAwait(false);
+    }
+}
+
 internal sealed class Request<T,A>(IPolicy<T,A> policy, long sequence, double expires, TimeSpan timeout)
     : Request(policy, sequence, expires, timeout)
 {
@@ -52,6 +69,7 @@ internal sealed class Work
 {
     private readonly CancellationTokenSource source = new();
     private readonly long started = Stopwatch.GetTimestamp();
+    internal long Started => started;
     private readonly TimeSpan timeout;
     private readonly Request[]? group;
     private long finished;

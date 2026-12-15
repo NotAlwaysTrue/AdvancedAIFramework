@@ -79,18 +79,31 @@ public partial class Plugin : IBarotraumaPlugin
         switch (name)
         {
             case "aaf_list":
+                foreach (var group in AgentRuntime.ListGroups())
+                    console.NewMessage($"Group #{group.Id} {group.Context.OwnerId} {group.State} members={group.Members.Count} plan={group.Context.ActivePlanId}");
                 foreach (var a in AgentRuntime.List())
-                    console.NewMessage($"#{a.Id} {a.Context.OwnerId} {AgentRuntime.Registry.Target(a.Id)} {a.State}");
+                    console.NewMessage($"#{a.Id} {a.Context.OwnerId} {AgentRuntime.Registry.Target(a.Id)} {a.State}" +
+                        (a.Context.GroupId is long groupId ? $" group=#{groupId}" : ""));
                 break;
             case "aaf_status":
                 console.NewMessage($"Active={AgentRuntime.IsRunning} {AgentRuntime.Metrics} {AgentRuntime.Options}");
                 break;
             case "aaf_stats":
                 console.NewMessage(AgentRuntime.Metrics.ToString());
+                foreach (var group in AgentRuntime.ListGroups()) console.NewMessage($"Group #{group.Id} {group.Metrics}");
                 foreach (var a in AgentRuntime.List()) console.NewMessage($"#{a.Id} {a.Metrics}");
                 break;
             default:
-                if (!long.TryParse(args.FirstOrDefault(), out long id) || AgentRuntime.Find(id) is not { } entry)
+                if (!long.TryParse(args.FirstOrDefault(), out long id))
+                { console.AddWarning("Expected an agent or group ID."); return; }
+                if (AgentRuntime.FindGroup(id) is { } team)
+                {
+                    if (name == "aaf_pause") team.Pause();
+                    if (name == "aaf_resume") team.Resume();
+                    console.NewMessage($"Group #{id} {team.Context.OwnerId} {team.State} {team.Metrics}");
+                    break;
+                }
+                if (AgentRuntime.Find(id) is not { } entry)
                 { console.AddWarning("Unknown agent ID."); return; }
                 if (name == "aaf_pause") entry.Pause();
                 if (name == "aaf_resume") entry.Resume();
