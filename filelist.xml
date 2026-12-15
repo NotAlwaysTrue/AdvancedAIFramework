@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<ContentPackage name="AdvancedAIFramework">
+<ContentPackage name="AdvancedAIFramework" modversion="1.1.1">
   <Dependency identifier="pfo" names="PathFinding Overhaul" order="Above" isoptional="true" />
   <PluginInfo file="%ModDir%/PluginInfo.xml" />
 </ContentPackage>

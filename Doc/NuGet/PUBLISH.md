@@ -2,7 +2,7 @@
 
 [Run the NuGet workflow](https://github.com/NotAlwaysTrue/AdvancedAIFramework/actions/workflows/nuget.yml) manually from GitHub Actions. Each run builds one .NET 8 package from this repository with the .NET 10 SDK. It includes six compiler references for Barotrauma 1.15.38.1. See [README.md](README.md) for the consumer setup.
 
-The navigation preview uses an explicit `-p:PackageVersion=1.1.1-nav4` for local builds. The workflow reads the project version directly. Align the project, consumer examples and template references before publishing a new version.
+The workflow reads `PackageVersion` directly from the project. Keep the runtime assembly, content manifest, reference package, template package and example dependencies at the same version.
 
 ## One-time setup
 

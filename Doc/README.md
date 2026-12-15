@@ -19,12 +19,12 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. It references the local AAF navigation preview. Build its compiler references with the matching version override below. The project defaults to `1.1.1`. The override selects the local preview expected by the template. Use a fresh NuGet package directory when rebuilding the same preview version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. It uses `AdvancedAIFramework.ReferenceAssemblies` version `1.1.1`. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
 ```powershell
-dotnet pack NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj -c Release -p:PackageVersion=1.1.1-nav4 -o bin/Packages
+dotnet pack NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj -c Release -o bin/Packages
 $feed = (Resolve-Path bin/Packages).Path
 Set-Location ..
 dotnet new install ./AdvancedAIFramework.Templates
