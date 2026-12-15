@@ -1,0 +1,4 @@
+<PluginInfos>
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Client/AAFExampleClient.dll" platforms="Windows" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Server/AAFExampleServer.dll" platforms="Windows" targets="Server" />
+</PluginInfos>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformName>Windows</PlatformName>
+    <BuildTarget Condition="'$(BuildTarget)' == ''">Client</BuildTarget>
+    <AssemblyName>AAFExample$(BuildTarget)</AssemblyName>
+    <DefineConstants Condition="'$(BuildTarget)' == 'Client'">$(DefineConstants);CLIENT</DefineConstants>
+    <DefineConstants Condition="'$(BuildTarget)' == 'Server'">$(DefineConstants);SERVER</DefineConstants>
+    <OutputPath>bin/Windows/$(BuildTarget)/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="GameVersion" Value="1.15.38.1" />
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
+    <PackageReference Include="System.Collections.Immutable" Version="9.0.0" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" Version="1.15.38.1" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="1.15.38.1" />
+    <Reference Include="AdvancedAIFramework$(BuildTarget)" HintPath="../../bin/Windows/$(BuildTarget)/AdvancedAIFramework$(BuildTarget).dll" Private="false" />
+  </ItemGroup>
+</Project>

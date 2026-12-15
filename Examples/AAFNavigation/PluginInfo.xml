@@ -1,0 +1,5 @@
+<PluginInfos>
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Client/AAFNavigationClient.dll" platforms="Windows" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Server/AAFNavigationServer.dll" platforms="Windows" targets="Server" />
+</PluginInfos>
+
