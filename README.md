@@ -3,7 +3,7 @@
 AdvancedAIFramework (AAF) runs agents in Barotrauma using C#, .NET 8 and [BaroPlugin](https://github.com/NotAlwaysTrue/BaroPlugin/tree/e10e489b8991b565e7ce47877abc2c54ebfcd0ca). Decisions run in the local simulation in single player and on the server in multiplayer. AAF starts with no agents and leaves characters under their existing controllers. Your mod supplies the policy, training logic, character controls and navigation it needs.
 
 - [Public interfaces](CsProjectSource/SharedProject/SharedSource/API/Contracts.cs) and [runtime API](CsProjectSource/SharedProject/SharedSource/API/AgentRuntime.cs)
-- [Standalone mod template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) for character control and PathFindingRework navigation
+- [Standalone mod template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) for character control and PathFindingOverhaul navigation
 
 ## Build and enable AAF
 
@@ -107,9 +107,9 @@ Each agent can have one decision in flight. When one member leaves a batch, AAF 
 
 ### Navigation and character control
 
-[NavigationAgent](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/SharedProject/SharedSource/Navigation.cs) is a generic example that depends on PathFindingRework (PFR). Pass the same instance to `TryBind` as both agent and enricher. The adapter uses `OpenSession`, `CurrentRoundId`, `CurrentFrame` and `QueryBatchAsync` from `PathFindingRework.NavMeshQuery`. Start agents that require navigation only when the PFR package and API are available. Other mods can use AAF alone. Each navigation binding holds its own session lease. PFR shares snapshots and query workers across sessions.
+[NavigationAgent](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/SharedProject/SharedSource/Navigation.cs) is a generic example that depends on PathFindingOverhaul (PFO). Pass the same instance to `TryBind` as both agent and enricher. The adapter uses `OpenSession`, `CurrentRoundId`, `CurrentFrame` and `QueryBatchAsync` from `PathFindingOverhaul.NavMeshQuery`. Start agents that require navigation only when the PFO package and API are available. Other mods can use AAF alone. Each navigation binding holds its own session lease. PFO shares snapshots and query workers across sessions.
 
-The adapter preserves `NoProjection` and `Unreachable` as valid results. It skips a batch if PFR is still initializing, the queue is full or the query budget is exhausted. It discards cancelled results and results from the wrong round or frame. Invalid input and internal errors count as failures. Mixed batches retain their input order. If one item must be skipped, the whole batch is skipped. Navigation and inference use separate batches.
+The adapter preserves `NoProjection` and `Unreachable` as valid results. It skips a batch if PFO is still initializing, the queue is full or the query budget is exhausted. It discards cancelled results and results from the wrong round or frame. Invalid input and internal errors count as failures. Mixed batches retain their input order. If one item must be skipped, the whole batch is skipped. Navigation and inference use separate batches.
 
 To cross a door, send a value snapshot and match the interaction ID in the returned path to a door in the observation. [CharacterAgent](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/SharedProject/SharedSource/CharacterAgent.cs) checks the original reference, permissions, distance, interaction state and character ownership again before acting. It can also follow waypoints supplied by your mod. If it stalls, it returns control and requests a new path through feedback. Your mod supplies any general pathfinding policy or submarine steering logic.
 
