@@ -19,7 +19,7 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. It references the local AAF navigation preview. Build its compiler references with the matching version override below. The project defaults to `1.1.0`. The override selects the local preview expected by the template. Use a fresh NuGet package directory when rebuilding the same preview version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. It references the local AAF navigation preview. Build its compiler references with the matching version override below. The project defaults to `1.1.1`. The override selects the local preview expected by the template. Use a fresh NuGet package directory when rebuilding the same preview version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
@@ -49,7 +49,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="[1.1.1-nav4]" PrivateAssets="all" />
+                  Version="[1.1.1]" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.
