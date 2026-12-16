@@ -196,7 +196,7 @@ public sealed partial class CharacterAgent
         while (Progress.Node < route.Length)
         {
             var n = route[Progress.Node];
-            if (n.SubmarineId is ushort sub && actor.Submarine?.ID != sub) return Fail("Wrong submarine");
+            if (!n.MatchesSubmarine(actor.Submarine?.ID)) return Fail("Wrong submarine");
             if (n.Interaction is { } op)
             {
                 if (!SameItem(op.ObjectId) || !SameItem(op.PassageId)) return Fail("Interaction identity changed");

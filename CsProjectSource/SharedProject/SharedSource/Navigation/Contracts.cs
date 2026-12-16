@@ -22,7 +22,13 @@ public enum RouteTag : ushort
 }
 public readonly record struct RouteInteraction(RouteOperation Method, Vector2 Position, ushort ObjectId, ushort PassageId);
 public readonly record struct RouteNode(Vector2 Position, long FaceId, RouteTag Tags, RouteAction Action,
-    ushort? SubmarineId = null, ushort? HullId = null, RouteInteraction? Interaction = null, float Cost = 0);
+    ushort? SubmarineId = null, ushort? HullId = null, RouteInteraction? Interaction = null, float Cost = 0)
+{
+    // On an exterior face the vessel owns the mesh even when the swimmer is outside.
+    internal bool MatchesSubmarine(ushort? current) =>
+        SubmarineId == null || current == SubmarineId ||
+        (current == null && HullId == null && (Tags & RouteTag.Exterior) != 0);
+}
 
 public readonly record struct NavigationRequest(NavigationProfile Profile, Vector2 Start, Vector2 End,
     ushort? DeniedPassage = null, long DeniedFrame = 0);

@@ -22,8 +22,15 @@ internal sealed class Detour(IReadOnlyList<MeshFace> mesh, ushort denied)
         return true;
     }
 
-    public static bool Connected(RouteNode a, RouteNode b) =>
-        a.SubmarineId == b.SubmarineId && a.HullId == b.HullId && Vector2.DistanceSquared(a.Position, b.Position) < 0.01f;
+    public static bool Connected(RouteNode a, RouteNode b)
+    {
+        const RouteTag layers = RouteTag.Exterior | RouteTag.Terrain | RouteTag.Sea;
+        if (a.SubmarineId != b.SubmarineId || a.HullId != b.HullId || (a.Tags & layers) != (b.Tags & layers))
+            return false;
+        // Terrain has no owner ID. Two moving surfaces can overlap at the same world point.
+        if ((a.Tags & RouteTag.Terrain) != 0 && a.FaceId != b.FaceId) return false;
+        return Vector2.DistanceSquared(a.Position, b.Position) < 0.01f;
+    }
 
     public IEnumerable<Vector2> Candidates(long source, Vector2 start, Vector2 end)
     {

@@ -2,7 +2,7 @@
 
 Compatibility modules ship inside the AdvancedAIFramework content package. Enable AAF once on the server and clients. There is no separate compatibility package to install or enable.
 
-## PathFinding Overhaul 1.1.7
+## PathFinding Overhaul 1.1.9
 
 When upgrading from a preview with a separate AAF navigation adapter, disable that adapter. To use PFO, enable PathFinding Overhaul above AdvancedAIFramework. The AAF manifest declares an optional dependency. AAF detects the enabled package and its loaded plugin at round start, then binds the public NavMeshQuery API. Without PFO, AAF uses the [built-in WayPoint service](NAVIGATION.md). Both backends use the same policy and route executor.
 
@@ -48,4 +48,12 @@ character needs to stand. Node and goal positions are world display coordinates.
   requires a continuous join. An unverified detour reports Denied with candidate count and mesh
   truncation. Truncation alone does not establish unreachability.
 * Full navigation is intended for a stationary submarine. Moving targets and dynamic transfers are outside
-  this scope. The public PFO 1.1.7 path nodes already contain the required actions and interaction IDs.
+  this scope.
+
+## Overlapping surfaces and obstacles
+
+PFO 1.1.9 projects character endpoints onto the nearest traversable face. Equal distances favor a room, then a submarine exterior, moving terrain and finally open water. AAF preserves the selected node's tags, face ID and owner IDs. The first local mesh face may belong to a different layer. See [PFO endpoint projection](https://github.com/NotAlwaysTrue/PathFindingOverhaul/blob/main/Docs/NavMeshQuery.md#endpoint-projection).
+
+* On a node with `RouteTag.Exterior` and a null `HullId`, `SubmarineId` identifies the vessel that owns the mesh. A swimmer outside can follow this node. A character aboard a different vessel still fails the ownership check.
+* Detours must join at the same position on the same layer with matching owner IDs. Both `Sea` and `Terrain` can have two null IDs. AAF requires matching face IDs when joining on terrain because the API exposes no terrain owner ID.
+* PFO crew obstacle clearing belongs to its own AI. AAF uses [snapshot queries](https://github.com/NotAlwaysTrue/PathFindingOverhaul/blob/main/Docs/NavMeshQuery.md#crew-obstacle-clearing) and can follow a route through an existing breach. It does not order a bot to cut a blocked passage. A later query can see a newly opened route.
