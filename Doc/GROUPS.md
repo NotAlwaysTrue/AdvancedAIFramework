@@ -4,7 +4,7 @@ A group is a scheduling unit for agents that must decide together. A master obse
 
 ## Create a team
 
-This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [1.1.2 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
+This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [1.1.3 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
 
 ```csharp
 using AdvancedAIFramework.API;
