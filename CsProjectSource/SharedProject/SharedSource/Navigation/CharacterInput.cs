@@ -25,7 +25,7 @@ public sealed partial class CharacterAgent
         preparedStep == AgentRuntime.Registry.Step && context.SimulationStep == preparedStep &&
         (context.GroupId == null || context.ActivePlanId.HasValue && context.ActivePlanId == Progress.PlanId) &&
         task.Version == version && Active.GetValueOrDefault(controller) == this &&
-        (task.Goal?.ItemId is not { } id || LiveItem(id));
+        (Navigating(task.Motion) ? StationValid : task.Goal?.ItemId is not { } id || LiveItem(id));
 
     private bool Claim(Stamp stamp)
     {
@@ -50,9 +50,9 @@ public sealed partial class CharacterAgent
             return;
         }
         if (intent.Target is not { } id || !LiveItem(id) || !actor.CanInteract || !ValidateInteraction(id) ||
-            !actor.CanInteractWith(tracked[id], false) || !tracked[id].IsInteractable(actor))
+            !actor.CanInteractWith(TrackedItem(id), false) || !TrackedItem(id).IsInteractable(actor))
         { feedback = "denied"; if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; } return; }
-        var item = tracked[id];
+        var item = TrackedItem(id);
         if (intent.Interaction == Interaction.HoldUse)
         {
             if (actor.SelectedItem == item || actor.SelectedSecondaryItem == item)
@@ -80,7 +80,7 @@ public sealed partial class CharacterAgent
             case Motion.Swim when !anim.InWater: d = Vector2.Zero; break;
             case Motion.Climb:
                 d = actor.CanClimb && actor.IsClimbing && intent.Target is { } id && LiveItem(id) &&
-                    actor.SelectedSecondaryItem == tracked[id] ? new Vector2(0, Math.Sign(d.Y)) : Vector2.Zero;
+                    actor.SelectedSecondaryItem == TrackedItem(id) ? new Vector2(0, Math.Sign(d.Y)) : Vector2.Zero;
                 break;
             case Motion.Drop: d.Y = -1; break;
         }

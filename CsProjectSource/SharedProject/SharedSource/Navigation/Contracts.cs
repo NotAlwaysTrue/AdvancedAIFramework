@@ -31,13 +31,20 @@ public readonly record struct RouteNode(Vector2 Position, long FaceId, RouteTag 
 }
 
 public readonly record struct NavigationRequest(NavigationProfile Profile, Vector2 Start, Vector2 End,
-    ushort? DeniedPassage = null, long DeniedFrame = 0);
+    ushort? DeniedPassage = null, long DeniedFrame = 0)
+{
+    // Only the queued WayPoint search needs to refresh endpoints on its simulation tick.
+    internal (ushort Id, Vector2 Local)? StartFrame { get; init; }
+    internal (ushort Id, Vector2 Local)? EndFrame { get; init; }
+}
 public readonly record struct NavigationCost(NavigationStatus Status, long RoundId, long SubmitFrame, long SnapshotFrame,
     float Cost = float.PositiveInfinity, Vector2? Point = null);
 public sealed record NavigationResult(NavigationStatus Status, long RoundId, long SubmitFrame, long SnapshotFrame,
     float Cost = float.PositiveInfinity, Vector2? Point = null)
 {
     public ImmutableArray<RouteNode> Nodes { get; init; } = [];
+    /// <summary>Vessel offsets at node capture, if different from the submission frame.</summary>
+    public ImmutableDictionary<ushort, Vector2>? SubmarineOrigins { get; init; }
     public string? Reason { get; init; }
 }
 
@@ -108,7 +115,13 @@ public enum NavigationState
     Idle, Basic, Waiting, Following, Operating, Climbing, Leaving, Replanning, Arrived, Holding, Failed, Cancelled
 }
 public readonly record struct NavigationGoal(Vector2 Position, long Version, ushort? ItemId = null,
-    float Tolerance = 12, bool Hold = true);
+    float Tolerance = 12, bool Hold = true)
+{
+    /// <summary>When set, Position is local to this submarine, in display units.</summary>
+    public ushort? SubmarineId { get; init; }
+    /// <summary>Keep an absolute world point even when it initially lies in a hull.</summary>
+    public bool WorldFixed { get; init; }
+}
 public readonly record struct NavigationProgress
 {
     public long Generation { get; init; }

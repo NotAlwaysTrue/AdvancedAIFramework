@@ -66,11 +66,16 @@ public partial class Plugin : IBarotraumaPlugin
         current = session;
         AgentRuntime.Registry.Begin();
         if (!AgentRuntime.IsRunning) return;
+        // An enabled PFO package owns pathfinding even if its session cannot start or later closes.
+        if (PfoEnabled)
+        {
+            StartCompatibility();
+            return;
+        }
         vanilla = new(AgentRuntime.Metrics.RoundId);
         pathFinder = new(vanilla.RoundId);
         RouteInterpreters.Begin(new WayPointInterpreter());
         NavigationServices.SetDefault(vanilla, vanilla.Suspend);
-        StartCompatibility();
     }
 
     private void StopNavigation()
@@ -86,14 +91,14 @@ public partial class Plugin : IBarotraumaPlugin
     {
         if (mode.Paused) return;
         if (current == null && GameMain.GameSession is { IsRunning: true } session) Start(session);
-        if (vanilla != null)
+        if (vanilla != null || pfo != null)
         {
             if (!Authority() || !AgentRuntime.IsRunning) StopNavigation();
             else
             {
                 RouteInterpreters.Tick();
                 UpdateCompatibility();
-                vanilla.Tick(pathFinder!.Search);
+                vanilla?.Tick(pathFinder!.Search);
             }
         }
         AgentRuntime.Registry.Tick(dt);

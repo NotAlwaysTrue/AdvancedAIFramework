@@ -1,6 +1,7 @@
 using Barotrauma;
 using FarseerPhysics;
 using Microsoft.Xna.Framework;
+using System.Collections.Immutable;
 
 namespace AdvancedAIFramework.Navigation;
 
@@ -28,6 +29,20 @@ internal sealed class VanillaPathFinder(long round)
     internal NavigationResult Search(NavigationRequest request, long submitted, long frame)
     {
         NavigationResult Failed(NavigationStatus status) => new(status, round, submitted, frame);
+        Submarine? host = null;
+        if (request.StartFrame is { } a)
+        {
+            if (Entity.FindEntityByID(a.Id) is not Submarine { Removed: false } source)
+                return Failed(NavigationStatus.InvalidInput);
+            request = request with { Start = a.Local + source.Position };
+            host = source;
+        }
+        if (request.EndFrame is { } b)
+        {
+            if (Entity.FindEntityByID(b.Id) is not Submarine { Removed: false } destination)
+                return Failed(NavigationStatus.InvalidInput);
+            request = request with { End = b.Local + destination.Position };
+        }
         var p = request.Profile;
         if (!float.IsFinite(request.Start.LengthSquared()) || !float.IsFinite(request.End.LengthSquared()) ||
             (!p.CanWalk && !p.CanSwim) || (p.CanWalk && !Sized(p.GroundedSize)) ||
@@ -35,7 +50,7 @@ internal sealed class VanillaPathFinder(long round)
         if (request.DeniedPassage.HasValue && frame <= request.DeniedFrame) return Failed(NavigationStatus.NotReady);
         var start = Hull.FindHull(request.Start);
         var end = Hull.FindHull(request.End);
-        var sub = start?.Submarine;
+        var sub = host ?? start?.Submarine;
         var offset = sub?.Position ?? Vector2.Zero;
         var graph = Graph(frame);
         graph.InsideSubmarine = sub != null && !sub.Info.IsRuin;
@@ -76,7 +91,12 @@ internal sealed class VanillaPathFinder(long round)
             position = n.Position;
         }
         if (!float.IsFinite(cost)) return Failed(NavigationStatus.InvalidInput);
-        return new(NavigationStatus.Success, round, submitted, frame, cost, position) { Nodes = nodes };
+        return new(NavigationStatus.Success, round, submitted, frame, cost, position)
+        {
+            Nodes = nodes,
+            SubmarineOrigins = request.StartFrame != null || request.EndFrame != null
+                ? Submarine.Loaded.ToImmutableDictionary(s => s.ID, s => s.Position) : null
+        };
     }
 
     private static bool Sized(Vector2 size) => size.X > 0 && size.Y > 0 && float.IsFinite(size.LengthSquared());

@@ -1,6 +1,6 @@
 # Navigation for Barotrauma mods
 
-AAF uses Barotrauma's WayPoint graph in single player and on the multiplayer server. It needs no extra mod for live navigation. A human bot on a stationary submarine is the supported starting point. On a boat without connected path waypoints, queries can return `Unreachable`. A mod may still supply its own route or use basic movement.
+AAF uses Barotrauma's WayPoint graph in single player and on the multiplayer server. It needs no extra mod for live navigation. Interior destinations move with their submarine. On a boat without connected path waypoints, queries can return `Unreachable`. A mod may still supply its own route or use basic movement.
 
 ## Choose how to move
 
@@ -27,9 +27,33 @@ return new Intent(snapshot.Version, Motion.Navigate, default)
 };
 ```
 
-Use `AdvancedAIFramework.Navigation` for these types. Supply world positions in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
+Use `AdvancedAIFramework.Navigation` for these types. Positions default to world coordinates in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
 
-For cost selection or preview, capture a value-only `NavigationRequest` using the character's profile, start and destination. Submit it through `NavigationServices.Current`. A mod can call the asynchronous methods from another thread using only these values. Keep the service version, round, target identity and decision generation with the request and recheck them before consuming results.
+## Moving and docked submarines
+
+Call `agent.SetGoal(worldPosition)` once on the simulation thread. AAF finds the hull at that point and stores the position relative to its submarine. `SetGoal(item.WorldPosition, item)` uses the item's submarine and tracks the item. Return `new NavigationGoal(snapshot.Goal, snapshot.Version, snapshot.Target)` in the policy. Both `snapshot.Position` and `snapshot.Goal` are current world positions. Vessel movement alone keeps the same navigation generation.
+
+When sending a goal through a delayed or group decision, capture a stable value on the simulation thread. For example, after tracking a locker, pass this goal to the policy.
+
+```csharp
+var goal = new NavigationGoal(locker.Position, goalVersion, locker.ID)
+{
+    SubmarineId = locker.Submarine?.ID
+};
+```
+
+* With `NavigationGoal.SubmarineId`, supply the entity's local `Position` in display units. This includes the game's hidden submarine offset. To convert a world point, subtract `submarine.Position`. Keep the goal and its version stable until the assignment changes.
+* An unconfigured `Navigate` goal without a frame binds to the hull at execution start. Use `SetWorldGoal(worldPoint)` or `new NavigationGoal(worldPoint, version) { WorldFixed = true }` for a fixed map location, including one currently inside a boat. Leave `SubmarineId` unset for that mode.
+* `SetPath` and `SetRoute` take world positions at setup. Each node binds separately. A `RouteNode.SubmarineId` identifies the owner of a world point. An operation's approach point follows the interaction object. Moving the object within the boat, transferring it into inventory or replacing its ID invalidates the original interaction.
+* At a docking passage, AAF uses Barotrauma's relative coordinate conversion to approach the next boat's route node. Losing the connection before transfer invalidates the route. PFO-backed `Navigate` stops with `Unreachable` if the boats disconnect. The built-in service replans and a supplied route obeys `AllowReplan`. A vessel-bound station requires arrival on its own boat.
+
+Services receive world positions. Include vessel or hull IDs on interior nodes. By default AAF uses the vessel positions at submission to convert returned nodes. If a provider captures its nodes later, supply `NavigationResult.SubmarineOrigins` with each vessel's `Position` at capture, including the owners of interaction objects. The built-in WayPoint service refreshes execution endpoints when the queued search runs. Standalone cost and preview requests remain world snapshots.
+
+When PFO is enabled, AAF leaves the built-in WayPoint service and interpreter uninitialized. Both vessels need interior meshes prepared at round start. For a docked transfer the agent requires a PFO path with a `Dock` action and no sea, exterior or terrain nodes. It also checks that the projected interior destination belongs to the requested vessel. The agent rejects unsuitable routes before operating a door and retries within the existing query timeout. Standalone queries still describe all routes allowed by the profile, including swimming outside.
+
+## Cost selection and preview
+
+Capture a value-only `NavigationRequest` using the character's profile, start and destination. Submit it through `NavigationServices.Current`. A mod can call the asynchronous methods from another thread using only these values. Keep the service version, round, target identity and decision generation with the request and recheck them before consuming results.
 
 ```csharp
 long version = NavigationServices.Version;
@@ -45,7 +69,7 @@ if (version != NavigationServices.Version || service != NavigationServices.Curre
 * `CostsAsync` returns one entry per input in order. `FindPathAsync` returns immutable route nodes. Built-in costs sum the lengths of the interpreted segments in display units. Compare costs within one provider. On success `SubmitFrame` is the enqueue frame and `SnapshotFrame` the actual search frame. These can differ for each result in a batch.
 * The built-in service runs a separate character PathFinder on the simulation thread. It does not set an AI steering path, select an item or issue movement commands. It admits up to 256 outstanding requests. Each update starts at most eight searches and checks a two-millisecond time budget between them. A single synchronous search or interpreter may exceed this budget. Never wait synchronously for a queued request on the simulation thread.
 * Handle temporary `NotReady` and `QueueFull` by retrying later. Cancellation returns `Cancelled`. Switching away drains pending built-in queries as `RoundEnded`. At round end the service is released. Stale requests cannot authorize actions in the next round.
-* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when PathFinding Overhaul 1.1.9 is enabled. Registration takes priority over the default, and disposal restores it. Changing providers advances `NavigationServices.Version`. A query failure stays with the selected provider. With PFO disabled, AAF uses the default service. The same policy and execution contracts apply to both.
+* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when PathFinding Overhaul 1.1.10 is enabled. Changing providers advances `NavigationServices.Version`. Losing the PFO session leaves no WayPoint fallback. With PFO disabled, AAF uses the default service. The same policy and execution contracts apply to both.
 
 ## Select a service
 

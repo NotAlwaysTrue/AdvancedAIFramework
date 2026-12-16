@@ -33,7 +33,7 @@ dotnet build MyCrew/CsProjectSource/ClientProject/WindowsClient.csproj -c Releas
 dotnet build MyCrew/CsProjectSource/ServerProject/WindowsServer.csproj -c Release "-p:RestoreAdditionalProjectSources=$feed"
 ```
 
-For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 1.1.9 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
+For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 1.1.10 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
 
 Run `mycrew_walk <characterEntityId> <horizontalDistance>` in single player or on the server. Positive distances move right and negative distances move left. The agent holds position on arrival. Use `aaf_list` to find the binding ID and `mycrew_release <bindingId>` to return control. This policy walks in a straight line. When enabled, PFO shares one session per round.
 
@@ -116,7 +116,7 @@ Each agent can have one decision in flight. When one member leaves a batch, AAF 
 
 ### Navigation and character control
 
-Use [CharacterAgent](../CsProjectSource/SharedProject/SharedSource/Navigation/CharacterAgent.cs) with a policy returning the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) in `AdvancedAIFramework.Navigation`. The initial scope covers human bots on a stationary submarine. Every generated mod uses the same AAF registry and input hooks.
+Use [CharacterAgent](../CsProjectSource/SharedProject/SharedSource/Navigation/CharacterAgent.cs) with a policy returning the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) in `AdvancedAIFramework.Navigation`. Interior points follow [moving and docked submarines](NAVIGATION.md#moving-and-docked-submarines). Every generated mod uses the same AAF registry and input hooks.
 
 - **Basic movement** uses `Motion.Walk`, `Swim`, `Climb`, `Drop` or `Stop`. Register original item references with `TrackItem` before targeting their IDs. Increment `Sequence` for each separate one-shot interaction.
 - **Supplied paths** accept points via `SetPath` and `Motion.FollowPath`. For doors and ladders, call `SetRoute`, track each operation object and passage, and return `Motion.FollowRoute` with a goal. Leave `AllowReplan` disabled for fully manual execution. These actions work without a navigation service.

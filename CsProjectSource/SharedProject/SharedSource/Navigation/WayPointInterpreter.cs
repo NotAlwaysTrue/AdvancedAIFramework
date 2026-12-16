@@ -32,7 +32,8 @@ internal sealed class WayPointInterpreter : IRouteInterpreter<IReadOnlyList<WayP
             {
                 cost += Vector2.Distance(previous, target);
                 previous = target;
-                result.Add(new(target, w.ID, tags, action, w.Submarine?.ID, hull?.ID, interaction, cost));
+                var vessel = last ? hull?.Submarine : w.Submarine;
+                result.Add(new(target, w.ID, tags, action, vessel?.ID, hull?.ID, interaction, cost));
             }
 
             if (ladder != null && (!water || !prior.IsInWater || w.ConnectedDoor != null))
@@ -73,7 +74,8 @@ internal sealed class WayPointInterpreter : IRouteInterpreter<IReadOnlyList<WayP
             else Add(pos, RouteAction.Walk, RouteTag.Walk | RouteTag.Floor);
         }
         if (climbing != null)
-            result.Add(new(previous, 0, RouteTag.Walk, RouteAction.Walk, Cost: cost));
+            result.Add(new(previous, 0, RouteTag.Walk, RouteAction.Walk,
+                result[^1].SubmarineId, result[^1].HullId, Cost: cost));
         nodes = result.ToImmutable();
         return true;
     }

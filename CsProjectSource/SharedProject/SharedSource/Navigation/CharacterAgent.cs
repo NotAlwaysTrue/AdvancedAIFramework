@@ -13,13 +13,14 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     private static long nextGeneration;
     private readonly AICharacter actor;
     private readonly AIController controller;
-    private readonly Dictionary<ushort, Item> tracked = new();
+    private readonly Dictionary<ushort, (ItemLocation Location, Vector2 World)> tracked = new();
     private AgentContext context = null!;
     private int version, node;
     private long generation, lastSequence = -1, preparedStep;
+    private long observedDecision = -1;
     private Vector2 goal;
     private Item? target;
-    private ImmutableArray<RouteNode> preset = [];
+    private ImmutableArray<BoundNode> preset = [];
     private Intent? pending;
     private Intent task, intent;
     private bool ready, disabled, fault;
@@ -82,21 +83,30 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     {
         if (item.Removed || !ReferenceEquals(Entity.FindEntityByID(item.ID), item))
             throw new ArgumentException("Item is no longer in this round.");
-        if (tracked.TryGetValue(item.ID, out var old) && !ReferenceEquals(old, item))
+        if (tracked.TryGetValue(item.ID, out var old) && !ReferenceEquals(old.Location.Item, item))
             throw new ArgumentException("Item ID changed identity.");
-        tracked[item.ID] = item;
+        tracked.TryAdd(item.ID, (new(item), item.WorldPosition));
     }
 
-    private bool LiveItem(ushort id) => tracked.TryGetValue(id, out var item) &&
-        !item.Removed && ReferenceEquals(Entity.FindEntityByID(id), item);
+    private Item TrackedItem(ushort id) => tracked[id].Location.Item;
+
+    private bool LiveItem(ushort id) => tracked.TryGetValue(id, out var entry) &&
+        !entry.Location.Item.Removed && ReferenceEquals(Entity.FindEntityByID(id), entry.Location.Item);
 
     public void SetGoal(Vector2 position, Item? interactionTarget = null)
+        => ConfigureGoal(position, interactionTarget, interactionTarget != null
+            ? interactionTarget.Submarine : Hull.FindHull(position, actor.CurrentHull)?.Submarine);
+
+    public void SetWorldGoal(Vector2 position) => ConfigureGoal(position, null, null);
+
+    private void ConfigureGoal(Vector2 position, Item? interactionTarget, Submarine? vessel)
     {
         if (!float.IsFinite(position.LengthSquared())) throw new ArgumentException("Invalid position.");
         if (interactionTarget != null) TrackItem(interactionTarget);
         if (context != null) OnActionInvalidated();
         version++;
-        goal = position;
+        configured = PointOnVessel.FromWorld(position, vessel);
+        goal = observedGoal = position;
         target = interactionTarget;
         preset = [];
         node = 0;
@@ -114,21 +124,35 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
         var route = nodes.ToImmutableArray();
         if (route.IsDefaultOrEmpty || route.Any(n => !float.IsFinite(n.Position.LengthSquared())))
             throw new ArgumentException("Invalid path.");
-        SetGoal(route[^1].Position);
-        preset = route;
+        CaptureVessels();
+        if (!TryBindNodes(route, null, true, out var bound)) throw new ArgumentException("Invalid route frame.");
+        ConfigureGoal(route[^1].Position, null, bound[^1].Point.Vessel);
+        preset = bound;
     }
 
     public void OnAttached(AgentContext value)
     {
         context = value;
+        observedDecision = -1;
         if (!AgentRuntime.IsRunning || !Owns || controller is not (HumanAIController or EnemyAIController))
             throw new InvalidOperationException("Requires a live local AI controller.");
         Active.Add(controller, this);
     }
 
-    public Snapshot Observe() => new(version, actor.WorldPosition, goal, actor.AnimController.InWater,
-        actor.IsClimbing, target?.ID, actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID, node, feedback)
-        { Available = Owns && Able, Skill = Skill, Profile = Profile, Progress = Progress };
+    public Snapshot Observe()
+    {
+        var currentGoal = configured is { Valid: true } point ? point.World : goal;
+        // The runtime increments DecisionId immediately before capturing a policy snapshot.
+        // Later status reads must not replace the coordinates echoed by that in-flight decision.
+        if (context != null && observedDecision != context.DecisionId)
+        {
+            observedDecision = context.DecisionId;
+            observedGoal = currentGoal;
+        }
+        return new(version, actor.WorldPosition, currentGoal, actor.AnimController.InWater,
+            actor.IsClimbing, target?.ID, actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID, node, feedback)
+            { Available = Owns && Able, Skill = Skill, Profile = Profile, Progress = Progress };
+    }
 
     private static bool Navigating(Motion motion) =>
         motion is Motion.Navigate or Motion.FollowRoute or Motion.FollowPath;
@@ -145,7 +169,8 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             if (action.Motion != Motion.FollowPath && action.Goal == null) return false;
             if (action.Goal is { } g && (!float.IsFinite(g.Position.LengthSquared()) ||
                 !float.IsFinite(g.Tolerance) || g.Tolerance <= 0 || g.ItemId is { } item && !LiveItem(item))) return false;
-            if (Progress.State == NavigationState.Failed && action == task) return false;
+            if (action.Goal is { WorldFixed: true, SubmarineId: not null }) return false;
+            if (Progress.State == NavigationState.Failed && Canonical(action) == task) return false;
         }
         return Able || (assignment.ExclusiveResource == null && action.Motion == Motion.Stop &&
             action.Interaction == Interaction.None && !action.Crouch);
@@ -160,7 +185,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             return;
         }
         if (action.Direction.LengthSquared() > 1) action = action with { Direction = Vector2.Normalize(action.Direction) };
-        pending = action.Motion == Motion.FollowPath ? action with { Goal = new NavigationGoal(goal, version) } : action;
+        pending = Canonical(action);
     }
 
     public void OnSimulationStep(float dt)
