@@ -99,7 +99,9 @@ public sealed partial class CharacterAgent
                     human.swimmingStateLockTimer = .5f;
                 }
             }
-            if (Math.Abs(d.X) > .1f) human.TargetDir = d.X > 0 ? Direction.Right : Direction.Left;
+            if (combatAim && Math.Abs(actor.CursorPosition.X - actor.Position.X) > 10)
+                human.TargetDir = actor.CursorPosition.X > actor.Position.X ? Direction.Right : Direction.Left;
+            else if (Math.Abs(d.X) > .1f) human.TargetDir = d.X > 0 ? Direction.Right : Direction.Left;
             human.Crouching = intent.Crouch;
             ownsCrouch = intent.Crouch;
         }
@@ -132,6 +134,9 @@ public sealed partial class CharacterAgent
 
     private void Release()
     {
+        ReleaseCombatInputs();
+        CombatTargetId = null;
+        if (CombatState != VanillaCombatState.Faulted) CombatState = VanillaCombatState.Disabled;
         if (Owns && AgentRuntime.Registry.Authority() && Active.GetValueOrDefault(controller) == this)
         {
             var anim = actor.AnimController;
@@ -160,7 +165,7 @@ public sealed partial class CharacterAgent
             $"passage={Progress.PassageId} state={Progress.State} writer={stage} vanilla={stage == "vanilla"} " +
             $"motion={intent.Motion} move={anim.TargetMovement} crouch={(anim as HumanoidAnimController)?.Crouching} " +
             $"drop={anim.IgnorePlatforms} use={actor.IsKeyDown(InputType.Use)} selected={actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID} " +
-            $"attempts={Attempts} feedback={feedback} reason={Progress.Reason}");
+            $"attempts={Attempts} feedback={feedback} reason={Progress.Reason} combat={CombatState} enemy={CombatTargetId}");
     }
 
     private void FailControl(Exception error)
@@ -174,7 +179,7 @@ public sealed partial class CharacterAgent
     [HarmonyPatch(typeof(Character), nameof(Character.Control), typeof(float), typeof(Camera))]
     private static class InputPatch
     {
-        static void Prefix(Character __instance)
+        static void Prefix(Character __instance, float __0)
         {
             if (__instance.AIController is not { } ai || !Active.TryGetValue(ai, out var a) || a.actor != __instance) return;
             try
@@ -186,6 +191,7 @@ public sealed partial class CharacterAgent
                     a.ownsCrouch = a.intent.Crouch;
                 }
                 a.Interact();
+                a.PrepareCombat(__0);
                 a.LogWrite("input");
             }
             catch (Exception ex) { a.FailControl(ex); }

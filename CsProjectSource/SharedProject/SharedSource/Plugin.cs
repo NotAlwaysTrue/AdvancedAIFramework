@@ -12,7 +12,7 @@ public partial class Plugin : IBarotraumaPlugin
     private readonly Harmony harmony = new("AdvancedAIFramework.CharacterControl");
     private IDebugConsole console = null!;
     private ISimpleHookService hooks = null!;
-    private static readonly string[] Commands = ["aaf_list", "aaf_status", "aaf_stats", "aaf_info", "aaf_pause", "aaf_resume"];
+    private static readonly string[] Commands = ["aaf_list", "aaf_status", "aaf_stats", "aaf_info", "aaf_pause", "aaf_resume", "aaf_combat"];
     private GameSession? current;
     private VanillaNavigationService? vanilla;
     private VanillaPathFinder? pathFinder;
@@ -42,7 +42,12 @@ public partial class Plugin : IBarotraumaPlugin
         hooks.RegisterHook<PluginRoundEndedDelegate>(End);
         foreach (string name in Commands)
         {
-            console.RegisterCommand(name, name + (name is "aaf_info" or "aaf_pause" or "aaf_resume" ? " <id>" : ""),
+            console.RegisterCommand(name, name + (name switch
+                {
+                    "aaf_combat" => " <binding id> [on|off]",
+                    "aaf_info" or "aaf_pause" or "aaf_resume" => " <id>",
+                    _ => ""
+                }),
                 CommandFlags.DoNotRelayToServer, args => Command(name, args)
 #if SERVER
                 , onCommandExecutedByClient: (_, _, _) => { }
@@ -135,6 +140,16 @@ public partial class Plugin : IBarotraumaPlugin
             default:
                 if (!long.TryParse(args.FirstOrDefault(), out long id))
                 { console.AddWarning("Expected an agent or group ID."); return; }
+                if (name == "aaf_combat")
+                {
+                    if (AgentRuntime.Find(id) is not Runtime.AgentInstance { Agent: CharacterAgent agent })
+                    { console.AddWarning("Expected a CharacterAgent binding ID."); return; }
+                    if (args.Length > 2 || args.Length == 2 && args[1] is not ("on" or "off"))
+                    { console.AddWarning("aaf_combat <binding id> [on|off]"); return; }
+                    if (args.Length == 2) agent.SetVanillaCombat(args[1] == "on");
+                    console.NewMessage($"#{id} vanilla combat enabled={agent.EnableVanillaCombat} state={agent.CombatState} target={agent.CombatTargetId}");
+                    return;
+                }
                 if (AgentRuntime.FindGroup(id) is { } team)
                 {
                     if (name == "aaf_pause") team.Pause();
