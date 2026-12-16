@@ -6,13 +6,13 @@ Add the package to your BaroPlugin project's `CsProjectSource/References.props`.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[1.1.2]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[1.1.3]" PrivateAssets="all" />
 </ItemGroup>
 ```
 
 NuGet imports `build/AdvancedAIFramework.ReferenceAssemblies.targets`. It uses `PlatformName` (Windows, Linux or Mac) and `BuildTarget` (Client or Server) from the project to select one reference. The reference stays out of the runtime output.
 
-Install AAF 1.1.2 separately, load it above your plugin and declare the dependency in `filelist.xml`. AAF uses the built-in WayPoint graph by default. Enable PathFinding Overhaul 1.1.9 above AAF for [optional mesh navigation](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/COMPAT.md). AAF binds PFO at round start without an additional package reference.
+Install AAF 1.1.3 separately, load it above your plugin and declare the dependency in `filelist.xml`. AAF uses the built-in WayPoint graph by default. Enable PathFinding Overhaul 1.1.10 above AAF for [optional mesh navigation](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/COMPAT.md). AAF binds PFO at round start without an additional package reference.
 
 ```xml
 <Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" />
