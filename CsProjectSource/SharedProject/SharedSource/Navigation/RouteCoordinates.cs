@@ -47,22 +47,22 @@ public sealed partial class CharacterAgent
             if (!sub.Removed) vessels[sub.ID] = (sub, sub.Position);
     }
 
+    private bool TryBindPoint(Vector2 world, ushort? id, ImmutableDictionary<ushort, Vector2>? origins, out PointOnVessel point)
+    {
+        point = new(null, world);
+        if (!float.IsFinite(world.LengthSquared())) return false;
+        if (id is not ushort key) return true;
+        if (!vessels.TryGetValue(key, out var entry)) return false;
+        var origin = entry.Origin;
+        if (origins != null && !origins.TryGetValue(key, out origin)) return false;
+        point = new(entry.Vessel, world - origin);
+        return point.Valid && float.IsFinite(point.Local.LengthSquared());
+    }
+
     private bool TryBindNodes(ImmutableArray<RouteNode> nodes, ImmutableDictionary<ushort, Vector2>? origins,
         bool supplied, out ImmutableArray<BoundNode> bound)
     {
         bound = [];
-        bool Bind(Vector2 world, ushort? id, out PointOnVessel point)
-        {
-            point = new(null, world);
-            if (!float.IsFinite(world.LengthSquared())) return false;
-            if (id is not ushort key) return true;
-            if (!vessels.TryGetValue(key, out var entry)) return false;
-            var origin = entry.Origin;
-            if (origins != null && !origins.TryGetValue(key, out origin)) return false;
-            point = new(entry.Vessel, world - origin);
-            return point.Valid && float.IsFinite(point.Local.LengthSquared());
-        }
-
         var builder = ImmutableArray.CreateBuilder<BoundNode>(nodes.Length);
         foreach (var node in nodes)
         {
@@ -77,12 +77,12 @@ public sealed partial class CharacterAgent
             // A fixed world endpoint may temporarily sit inside a moving hull.
             if (!supplied && destination.Vessel == null && node.Position == destination.Local &&
                 node.Interaction == null) id = null;
-            if (!Bind(node.Position, id, out var point)) return false;
+            if (!TryBindPoint(node.Position, id, origins, out var point)) return false;
             PointOnVessel approach = default;
             if (node.Interaction is { } op)
             {
                 if (Entity.FindEntityByID(op.ObjectId) is not Item item ||
-                    !Bind(op.Position, item.Submarine?.ID, out approach)) return false;
+                    !TryBindPoint(op.Position, item.Submarine?.ID, origins, out approach)) return false;
             }
             builder.Add(new(node with { SubmarineId = id }, point, approach));
         }

@@ -23,9 +23,11 @@ internal sealed class PfoModule(Assembly assembly) : IDisposable
     private void Connect()
     {
         Dispose();
-        service = new QueryService(new LiveQueries(assembly), log);
+        var queries = new LiveQueries(assembly);
+        service = new QueryService(queries, log);
         service.Register();
         log($"[AAF.Compat.PFO] round={service.RoundId} " +
+            $"exclusion={queries.CanExclude} destruction={queries.CanDestroy} " +
             $"pfo={assembly.ManifestModule.ModuleVersionId} " +
             $"aaf={typeof(NavigationServices).Assembly.ManifestModule.ModuleVersionId}");
     }

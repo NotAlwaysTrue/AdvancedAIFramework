@@ -1,30 +1,21 @@
 using AdvancedAIFramework.Navigation;
 using Microsoft.Xna.Framework;
 using System.Collections;
+using System.Collections.Immutable;
 using System.Reflection;
 
 namespace AdvancedAIFramework.Compat.Pfo;
 
-internal readonly record struct MeshEdge(long ToFaceId, bool Traversable, ushort? PassageId, ushort? InteractionPassage);
-internal sealed record MeshFace(long FaceId, Vector2 A, Vector2 B, Vector2 C, RouteTag Tags,
-    ushort? SubmarineId, ushort? HullId, bool Traversable, IReadOnlyList<MeshEdge> Edges);
-internal sealed record QueryResponse(NavigationStatus Status, long RoundId, long SubmitFrame, long SnapshotFrame)
-{
-    public bool Success => Status == NavigationStatus.Success;
-    public float Cost { get; init; } = float.PositiveInfinity;
-    public Vector2? Point { get; init; }
-    public IReadOnlyList<RouteNode> Path { get; init; } = [];
-    public IReadOnlyList<MeshFace> Faces { get; init; } = [];
-    public bool Truncated { get; init; }
-}
-
 // Bind only the public value API of the enabled plugin. No PFO type or assembly reference
 // crosses this boundary. The round owns all references into the other plugin's load context.
-internal sealed class LiveQueries : IQueries
+internal sealed class LiveQueries : IDisposable
 {
-    private readonly object humanoid, cost, path, mesh;
+    private readonly object humanoid, cost, path;
     private readonly ConstructorInfo profile, request;
     private readonly MethodInfo batch;
+    private readonly PropertyInfo? exclusion, destruction, target;
+    internal bool CanExclude => exclusion != null;
+    internal bool CanDestroy => destruction != null;
     private readonly Func<long> round, frame;
     private readonly IDisposable session;
     public long Round => round();
@@ -55,7 +46,19 @@ internal sealed class LiveQueries : IQueries
         humanoid = Enum.Parse(type, "Humanoid");
         cost = Enum.Parse(kind, "GetPathCost");
         path = Enum.Parse(kind, "FindPath");
-        mesh = Enum.Parse(kind, "QueryLocalMesh");
+        // The original 1.1.10 assemblies have the same constructors without these properties.
+        exclusion = query.GetProperty("ExcludedPassageId");
+        destruction = query.GetProperty("AllowedDestruction");
+        target = Api("NavQueryResult").GetProperty("DestructionTarget");
+        if (exclusion != null && (!exclusion.CanWrite || exclusion.PropertyType != typeof(ushort?)))
+            throw new NotSupportedException(exclusion.Name);
+        if (destruction != null || target != null)
+        {
+            CheckEnum<NavigationDestruction>("NavDestruction");
+            if (destruction?.CanWrite != true || destruction.PropertyType != Api("NavDestruction") ||
+                target?.PropertyType != Api("NavDestructionTarget"))
+                throw new NotSupportedException("Incomplete PFO destruction API");
+        }
         profile = caps.GetConstructor([type]) ?? throw new MissingMethodException(caps.Name);
         request = query.GetConstructor([kind, caps, typeof(Vector2), typeof(Vector2), typeof(float), typeof(int)])
             ?? throw new MissingMethodException(query.Name);
@@ -69,7 +72,7 @@ internal sealed class LiveQueries : IQueries
         session = (IDisposable)api.GetMethod("OpenSession", [Api("NavQuerySettings")])!.Invoke(null, [null])!;
     }
 
-    internal object Profile(NavigationProfile p)
+    private object Profile(NavigationProfile p)
     {
         var value = profile.Invoke([humanoid]);
         void Set(string key, object data) => value.GetType().GetProperty(key)!.SetValue(value, data);
@@ -94,50 +97,41 @@ internal sealed class LiveQueries : IQueries
         return value;
     }
 
-    public Task<QueryResponse[]> Costs(NavigationRequest[] requests, CancellationToken token) =>
-        Submit(cost, requests, token);
-
-    public async Task<QueryResponse> Path(NavigationProfile profile, Vector2 start, Vector2 end, CancellationToken token) =>
-        (await Submit(path, [new(profile, start, end)], token).ConfigureAwait(false))[0];
-
-    public async Task<QueryResponse> Mesh(NavigationProfile profile, Vector2 center, float radius, CancellationToken token) =>
-        (await Submit(mesh, [new(profile, center, default)], token, radius, 4096).ConfigureAwait(false))[0];
-
-    private async Task<QueryResponse[]> Submit(object kind, NavigationRequest[] requests, CancellationToken token,
-        float radius = 256, int limit = 512)
+    internal async Task<NavigationResult[]> Submit(NavigationRequest[] requests, bool findPath, CancellationToken token)
     {
         var values = Array.CreateInstance(request.DeclaringType!, requests.Length);
         for (int i = 0; i < requests.Length; i++)
         {
             var r = requests[i];
-            values.SetValue(request.Invoke([kind, Profile(r.Profile), r.Start, r.End, radius, limit]), i);
+            var value = request.Invoke([findPath ? path : cost, Profile(r.Profile), r.Start, r.End, 256f, 512]);
+            if (r.DeniedPassage is ushort id) exclusion!.SetValue(value, id);
+            if (findPath && r.AllowedDestruction != NavigationDestruction.None && destruction != null)
+                destruction.SetValue(value, Enum.ToObject(destruction.PropertyType, (byte)r.AllowedDestruction));
+            values.SetValue(value, i);
         }
         var task = (Task)batch.Invoke(null, [values, null, token])!;
         await task.ConfigureAwait(false);
-        return Items(task, "Result").Select(Read).ToArray();
+        var results = Get<Array>(task, "Result");
+        var output = new NavigationResult[results.Length];
+        for (int i = 0; i < results.Length; i++) output[i] = Read(results.GetValue(i)!, findPath);
+        return output;
     }
 
     private static T Get<T>(object value, string key) => (T)value.GetType().GetProperty(key)!.GetValue(value)!;
-    private static IEnumerable<object> Items(object value, string key) => Get<IEnumerable>(value, key).Cast<object>();
     private static int Code(object value, string key) => Convert.ToInt32(Get<object>(value, key));
 
-    internal static QueryResponse Read(object value) => new((NavigationStatus)Code(value, "Status"),
-        Get<long>(value, "RoundId"), Get<long>(value, "SubmitFrame"), Get<long>(value, "SnapshotFrame"))
-    {
-        Cost = Get<float>(value, "Cost"), Point = Get<Vector2?>(value, "Point"),
-        Path = Items(value, "Path").Select(Node).ToArray(),
-        Faces = Items(value, "Faces").Select(Face).ToArray(),
-        Truncated = Get<bool>(value, "Truncated")
-    };
+    private NavigationResult Read(object value, bool findPath) =>
+        new((NavigationStatus)Code(value, "Status"), Get<long>(value, "RoundId"), Get<long>(value, "SubmitFrame"),
+            Get<long>(value, "SnapshotFrame"), Get<float>(value, "Cost"), Get<Vector2?>(value, "Point"))
+        {
+            Nodes = findPath ? Get<IEnumerable>(value, "Path").Cast<object>().Select(Node).ToImmutableArray() : [],
+            DestructionTarget = target?.GetValue(value) is { } t
+                ? new((NavigationDestruction)Code(t, "Kind"), Get<ushort?>(t, "EntityId"),
+                    Get<int?>(t, "Section"), Get<Vector2>(t, "AimPoint")) : null
+        };
 
     private static RouteNode Node(object n) => new(Get<Vector2>(n, "Position"), Get<long>(n, "FaceId"),
         (RouteTag)Code(n, "Tags"), (RouteAction)Code(n, "Action"), Get<ushort?>(n, "SubmarineId"), Get<ushort?>(n, "HullId"),
         Get<object?>(n, "Interaction") is { } op ? new((RouteOperation)Code(op, "Method"), Get<Vector2>(op, "Position"),
             Get<ushort>(op, "ObjectId"), Get<ushort>(op, "PassageId")) : null, Get<float>(n, "Cost"));
-
-    private static MeshFace Face(object f) => new(Get<long>(f, "FaceId"), Get<Vector2>(f, "A"), Get<Vector2>(f, "B"),
-        Get<Vector2>(f, "C"), (RouteTag)Code(f, "Tags"), Get<ushort?>(f, "SubmarineId"), Get<ushort?>(f, "HullId"),
-        Get<bool>(f, "Traversable"), Items(f, "Edges").Select(e => new MeshEdge(Get<long>(e, "ToFaceId"),
-            Get<bool>(e, "Traversable"), Get<ushort?>(e, "PassageId"),
-            Get<object?>(e, "Interaction") is { } op ? Get<ushort>(op, "PassageId") : null)).ToArray());
 }

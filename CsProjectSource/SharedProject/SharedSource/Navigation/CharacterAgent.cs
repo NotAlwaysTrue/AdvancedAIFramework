@@ -170,6 +170,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             if (action.Goal is { } g && (!float.IsFinite(g.Position.LengthSquared()) ||
                 !float.IsFinite(g.Tolerance) || g.Tolerance <= 0 || g.ItemId is { } item && !LiveItem(item))) return false;
             if (action.Goal is { WorldFixed: true, SubmarineId: not null }) return false;
+            if (action.Goal is { } goal && (goal.AllowedDestruction & ~NavigationDestruction.All) != 0) return false;
             if (Progress.State == NavigationState.Failed && Canonical(action) == task) return false;
         }
         return Able || (assignment.ExclusiveResource == null && action.Motion == Motion.Stop &&
@@ -234,7 +235,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
         if (generation == 0) return;
         generation = 0;
         if (Progress.State != NavigationState.Failed)
-            Progress = Progress with { State = NavigationState.Cancelled, Arrived = false };
+            Progress = Progress with { State = NavigationState.Cancelled, Arrived = false, DestructionTarget = null };
         try { if (Navigating(task.Motion)) StopNavigation(); }
         finally { Release(); }
     }

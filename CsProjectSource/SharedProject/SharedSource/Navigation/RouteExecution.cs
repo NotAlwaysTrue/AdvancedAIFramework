@@ -14,7 +14,7 @@ public sealed partial class CharacterAgent
     private NavigationProfile profile;
     private RouteWait wait;
     private ushort? denied;
-    private long deniedFrame, deniedVersion;
+    private long refreshFrame, refreshVersion;
     private bool acted, awaitingSupport;
     private float landingTime;
     private float bestDistance, stalled, operating;
@@ -27,7 +27,8 @@ public sealed partial class CharacterAgent
         if (!BindDestination(Destination)) { Fail("Invalid destination frame"); return; }
         awaitingSupport = false;
         denied = null;
-        deniedFrame = 0;
+        refreshFrame = 0;
+        clearanceTimes?.Clear();
         profile = Profile;
         bestGoalDistance = destination.Delta(actor).Length();
         wait = default;
@@ -47,6 +48,7 @@ public sealed partial class CharacterAgent
         Retire();
         route = [];
         candidates.Clear();
+        walls?.Clear();
         vessels.Clear();
     }
 
@@ -63,27 +65,27 @@ public sealed partial class CharacterAgent
 
     private Intent Fail(string reason)
     {
-        Progress = Progress with { State = NavigationState.Failed, Reason = reason, Arrived = false };
+        Progress = Progress with { State = NavigationState.Failed, Reason = reason, Arrived = false, DestructionTarget = null };
         return Stop;
     }
 
-    private Intent Replan(string reason, ushort? passage = null)
+    private Intent Replan(string reason, ushort? passage = null, bool cleared = false)
     {
-        if ((task.Motion != Motion.Navigate && !task.AllowReplan) || Progress.Retries >= 3)
+        if ((task.Motion != Motion.Navigate && !task.AllowReplan) || (!cleared && Progress.Retries >= 3))
             return Fail(reason);
-        if (passage.HasValue)
+        if (passage.HasValue || cleared)
         {
-            denied = passage;
-            deniedVersion = NavigationServices.Version;
-            deniedFrame = NavigationServices.Current?.Frame ?? 0;
+            denied = passage ?? denied;
+            refreshVersion = NavigationServices.Version;
+            refreshFrame = NavigationServices.Current?.Frame ?? 0;
         }
         Retire();
         route = [];
         awaitingSupport = false;
         profile = Profile;
         wait = default;
-        Progress = Progress with { State = NavigationState.Replanning, Retries = Progress.Retries + 1,
-            Reason = reason, Arrived = false };
+        Progress = Progress with { State = NavigationState.Replanning, Retries = cleared ? 0 : Progress.Retries + 1,
+            Reason = reason, Arrived = false, DestructionTarget = null };
         return Stop;
     }
 
@@ -127,7 +129,7 @@ public sealed partial class CharacterAgent
         {
             query.Dispose();
             query = null;
-            deniedFrame = 0;
+            refreshFrame = 0;
             wait = default;
         }
         if (service == null)
@@ -141,22 +143,32 @@ public sealed partial class CharacterAgent
         {
             // Service frame counters have different origins. Keep the refused door across
             // a provider change, but never wait for the replacement to catch the old frame.
-            if (denied.HasValue && deniedVersion != NavigationServices.Version) deniedFrame = 0;
-            if (!readyToSubmit || retiring is { Completed: false } || (denied.HasValue && service.Frame <= deniedFrame)) return Stop;
+            if (refreshVersion != NavigationServices.Version) refreshFrame = 0;
+            if (!readyToSubmit || retiring is { Completed: false } || refreshFrame > 0 && service.Frame <= refreshFrame) return Stop;
             retiring = null;
+            var allowed = AllowedDestruction;
             candidates.Clear();
             foreach (var item in Item.ItemList)
             {
                 if (item.Removed || item.ParentInventory != null) continue;
-                if (item.GetComponent<Door>() != null || item.GetComponent<Ladder>() != null ||
+                if ((allowed & NavigationDestruction.Item) != 0 && item.Prefab.DamagedByRepairTools ||
+                    item.GetComponent<Door>() != null || item.GetComponent<Ladder>() != null ||
                     item.GetComponent<Controller>() != null) candidates[item.ID] = new(item);
+            }
+            walls?.Clear();
+            if ((allowed & NavigationDestruction.Wall) != 0)
+            {
+                walls ??= new();
+                foreach (var wall in Structure.WallList)
+                    if (!wall.Removed) walls[wall.ID] = wall;
             }
             Progress = Progress with { State = NavigationState.Waiting, Request = Progress.Request + 1 };
             CaptureVessels();
             Trace?.Invoke($"query binding={context.Id} generation={generation} request={Progress.Request} " +
                 $"service={service.GetType().Name} docked={usingDock}");
-            query = new(service, Key, new(profile, actor.WorldPosition, destination.World, denied, deniedFrame)
+            query = new(service, Key, new(profile, actor.WorldPosition, destination.World, denied, refreshFrame)
             {
+                AllowedDestruction = allowed,
                 StartFrame = actor.Submarine is { } sub ? (sub.ID, actor.Position) : null,
                 EndFrame = destination.Frame
             });
@@ -170,6 +182,12 @@ public sealed partial class CharacterAgent
             case NavigationStatus.Success:
                 if (!TryBindNodes(result.Nodes, result.SubmarineOrigins, false, out var bound))
                     return Fail("Invalid route frame");
+                if (result.DestructionTarget is { } obstacle)
+                {
+                    if (!BindObstacle(obstacle, result)) return Fail("Invalid destruction target");
+                    Accept(bound);
+                    break;
+                }
                 // A mesh snapshot can lag a newly loaded or docked vessel. Never operate a door
                 // on the strength of a path that projected an interior station into open water.
                 if (destination.Vessel != null && Hull.FindHull(destination.World)?.Submarine == destination.Vessel &&
@@ -224,6 +242,8 @@ public sealed partial class CharacterAgent
             }
         }
         if (Profile != profile) return Replan("Capabilities changed");
+        if (Progress.DestructionTarget != null && obstacleVersion != NavigationServices.Version)
+            return Replan("Navigation service changed");
 
         if (route.IsDefaultOrEmpty) return AwaitRoute(dt);
         if (awaitingSupport)
@@ -251,6 +271,7 @@ public sealed partial class CharacterAgent
             else if (Follow(n, dt) is { } movement) return movement;
             AdvanceTo(Progress.Node + 1);
         }
+        if (Progress.DestructionTarget != null) return PrepareClearance(dt);
         if (AtStation())
         {
             Progress = Progress with { Arrived = true, State = Destination.Hold ? NavigationState.Holding : NavigationState.Arrived,

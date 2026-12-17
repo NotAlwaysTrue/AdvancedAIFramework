@@ -13,6 +13,24 @@ public enum NavigationStatus
     Cancelled, RoundEnded, InternalError, MissingService, Denied
 }
 public enum RouteOperation { None, Manual, Button, Controller, Ladder }
+[Flags]
+public enum NavigationDestruction : byte
+{
+    None = 0, Door = 1, Wall = 2, Item = 4, LevelWall = 8, LevelObject = 16,
+    All = Door | Wall | Item | LevelWall | LevelObject
+}
+public sealed record NavigationDestructionTarget(NavigationDestruction Kind, ushort? EntityId, int? Section, Vector2 AimPoint)
+{
+    internal bool ValidFor(NavigationDestruction allowed, ushort? denied) =>
+        (allowed & Kind) != 0 && float.IsFinite(AimPoint.LengthSquared()) && Kind switch
+        {
+            NavigationDestruction.Door or NavigationDestruction.Item =>
+                EntityId.HasValue && EntityId != denied && Section == null,
+            NavigationDestruction.Wall => EntityId.HasValue && Section >= 0,
+            NavigationDestruction.LevelWall or NavigationDestruction.LevelObject => EntityId == null && Section == null,
+            _ => false
+        };
+}
 public enum RouteAction { Walk, Swim, Steer, Climb, Stairs, Drop, Door, BreakDoor, Breach, Dock, Ascend, Crouch }
 [Flags]
 public enum RouteTag : ushort
@@ -33,6 +51,8 @@ public readonly record struct RouteNode(Vector2 Position, long FaceId, RouteTag 
 public readonly record struct NavigationRequest(NavigationProfile Profile, Vector2 Start, Vector2 End,
     ushort? DeniedPassage = null, long DeniedFrame = 0)
 {
+    /// <summary>FindPath only. Costs always describe complete, ordinary routes.</summary>
+    public NavigationDestruction AllowedDestruction { get; init; }
     // Only the queued WayPoint search needs to refresh endpoints on its simulation tick.
     internal (ushort Id, Vector2 Local)? StartFrame { get; init; }
     internal (ushort Id, Vector2 Local)? EndFrame { get; init; }
@@ -43,6 +63,9 @@ public sealed record NavigationResult(NavigationStatus Status, long RoundId, lon
     float Cost = float.PositiveInfinity, Vector2? Point = null)
 {
     public ImmutableArray<RouteNode> Nodes { get; init; } = [];
+    /// <summary>When present, the route, point and cost end at the working position.</summary>
+    public NavigationDestructionTarget? DestructionTarget { get; init; }
+    public bool IsPartial => DestructionTarget != null;
     /// <summary>Vessel offsets at node capture, if different from the submission frame.</summary>
     public ImmutableDictionary<ushort, Vector2>? SubmarineOrigins { get; init; }
     public string? Reason { get; init; }
@@ -112,7 +135,7 @@ public enum Motion { Stop, Walk, Swim, Climb, Drop, FollowPath, Navigate, Follow
 public enum Interaction { None, Select, Use, HoldUse, Release }
 public enum NavigationState
 {
-    Idle, Basic, Waiting, Following, Operating, Climbing, Leaving, Replanning, Arrived, Holding, Failed, Cancelled
+    Idle, Basic, Waiting, Following, Operating, Climbing, Leaving, Replanning, Arrived, Holding, Failed, Cancelled, Clearing
 }
 public readonly record struct NavigationGoal(Vector2 Position, long Version, ushort? ItemId = null,
     float Tolerance = 12, bool Hold = true)
@@ -121,6 +144,8 @@ public readonly record struct NavigationGoal(Vector2 Position, long Version, ush
     public ushort? SubmarineId { get; init; }
     /// <summary>Keep an absolute world point even when it initially lies in a hull.</summary>
     public bool WorldFixed { get; init; }
+    /// <summary>Opt in per goal. The agent also needs a ClearObstacle handler.</summary>
+    public NavigationDestruction AllowedDestruction { get; init; }
 }
 public readonly record struct NavigationProgress
 {
@@ -138,6 +163,7 @@ public readonly record struct NavigationProgress
     public int Retries { get; init; }
     public string? Reason { get; init; }
     public bool Arrived { get; init; }
+    public NavigationDestructionTarget? DestructionTarget { get; init; }
 }
 public readonly record struct Snapshot(int Version, Vector2 Position, Vector2 Goal, bool InWater,
     bool Climbing, ushort? Target, ushort? Selected, int Node, string Feedback)

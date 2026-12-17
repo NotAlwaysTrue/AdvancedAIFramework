@@ -29,6 +29,26 @@ return new Intent(snapshot.Version, Motion.Navigate, default)
 
 Use `AdvancedAIFramework.Navigation` for these types. Positions default to world coordinates in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
 
+## Obstacle clearance
+
+Destruction is disabled by default. For a standalone path query, set `NavigationRequest.AllowedDestruction`. On a successful result check `IsPartial` before using the endpoint. A partial path ends at the working position for a single `DestructionTarget`. A later obstacle can still make the destination unreachable. Costs always describe complete routes.
+
+For `Motion.Navigate`, supply a simulation-thread handler when constructing the agent and opt in on each goal. For example, a mod that implements `UseValidatedTool` for doors and structural walls can use the following setup.
+
+```csharp
+var agent = new CharacterAgent(actor) { ClearObstacle = UseValidatedTool };
+var goal = new NavigationGoal(destination, goalVersion)
+{
+    AllowedDestruction = NavigationDestruction.Door | NavigationDestruction.Wall
+};
+```
+
+The handler takes `(AICharacter actor, NavigationDestructionTarget target, float deltaTime)` and returns `ClearanceResult`. It runs once per authorized control tick at the working position, while `Progress.State` is `Clearing` and `Progress.Arrived` is false. Read `Progress.DestructionTarget` for the current plan. The handler receives the current world aim point on moving vessels. Check live permissions, tool, fuel, reach, line of sight and the exact target before acting. AAF does not apply damage itself.
+
+* `Door` and `Item` identify the blocking item. `Wall` identifies the structure and zero-based section. For `LevelWall` and `LevelObject`, reacquire the live target at `AimPoint` because there is no entity ID.
+* Return `Working` to continue or `Cleared` to wait for a newer snapshot and replan to the original goal. AAF limits work to 20 simulation seconds per goal and target, shared across sections of one wall. Targets without an ID share the limit per kind.
+* Return `Denied` to exclude that door and replan, or stop for other targets. A missing handler, an ordinary WayPoint search or an interior docking transfer uses ordinary routes only.
+
 ## Moving and docked submarines
 
 Call `agent.SetGoal(worldPosition)` once on the simulation thread. AAF finds the hull at that point and stores the position relative to its submarine. `SetGoal(item.WorldPosition, item)` uses the item's submarine and tracks the item. Return `new NavigationGoal(snapshot.Goal, snapshot.Version, snapshot.Target)` in the policy. Both `snapshot.Position` and `snapshot.Goal` are current world positions. Vessel movement alone keeps the same navigation generation.
@@ -69,7 +89,7 @@ if (version != NavigationServices.Version || service != NavigationServices.Curre
 * `CostsAsync` returns one entry per input in order. `FindPathAsync` returns immutable route nodes. Built-in costs sum the lengths of the interpreted segments in display units. Compare costs within one provider. On success `SubmitFrame` is the enqueue frame and `SnapshotFrame` the actual search frame. These can differ for each result in a batch.
 * The built-in service runs a separate character PathFinder on the simulation thread. It does not set an AI steering path, select an item or issue movement commands. It admits up to 256 outstanding requests. Each update starts at most eight searches and checks a two-millisecond time budget between them. A single synchronous search or interpreter may exceed this budget. Never wait synchronously for a queued request on the simulation thread.
 * Handle temporary `NotReady` and `QueueFull` by retrying later. Cancellation returns `Cancelled`. Switching away drains pending built-in queries as `RoundEnded`. At round end the service is released. Stale requests cannot authorize actions in the next round.
-* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when PathFinding Overhaul 1.1.10 is enabled. Changing providers advances `NavigationServices.Version`. Losing the PFO session leaves no WayPoint fallback. With PFO disabled, AAF uses the default service. The same policy and execution contracts apply to both.
+* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when PathFinding Overhaul is enabled. Changing providers advances `NavigationServices.Version`. Losing the PFO session leaves no WayPoint fallback. With PFO disabled, AAF uses the default service.
 
 ## Select a service
 

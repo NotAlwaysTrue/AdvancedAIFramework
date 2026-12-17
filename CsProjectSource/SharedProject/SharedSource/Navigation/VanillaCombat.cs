@@ -40,7 +40,7 @@ public sealed partial class CharacterAgent
             return;
         }
         CombatState = VanillaCombatState.Deferred;
-        if (!CanWrite || HumanAIController.DisableCrewAI || actor.IsClimbing ||
+        if (!CanWrite || HumanAIController.DisableCrewAI || actor.IsClimbing || Progress.State == NavigationState.Clearing ||
             actor.SelectedItem != null || actor.SelectedSecondaryItem != null ||
             intent.Interaction != Interaction.None || intent.Motion is not (Motion.Walk or Motion.Stop or Motion.Swim) ||
             actor.IsKeyDown(InputType.Aim) || actor.IsKeyDown(InputType.Shoot)) return;

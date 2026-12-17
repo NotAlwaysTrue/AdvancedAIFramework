@@ -239,6 +239,7 @@ public sealed partial class CharacterAgent
             try
             {
                 a.Drive(dt);
+                if (a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
                 a.ready = false;
                 a.LogWrite("AAF");
             }
