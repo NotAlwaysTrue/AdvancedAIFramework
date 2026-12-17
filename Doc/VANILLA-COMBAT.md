@@ -1,6 +1,6 @@
 # Experimental vanilla combat during AAF navigation
 
-On Barotrauma 1.15.38.1, a human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Existing policies and group actions keep their current format. In multiplayer the server owns the decision.
+A human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Existing policies and group actions keep their current format. In multiplayer the server owns the decision.
 
 ```csharp
 var agent = new CharacterAgent(bot) { EnableVanillaCombat = true };
@@ -20,13 +20,15 @@ Turning the option off leaves the current navigation assignment in place. The sw
 | State | Meaning |
 |---|---|
 | Disabled | No active mixed control. Check the enabled flag separately after a pause or release. |
-| Unsupported | The game assembly version or controller type does not match the supported configuration. |
+| Unsupported | The bot's controller is not a `HumanAIController`. |
 | Deferred | A conflicting interaction, selection, input, locomotion state or crew AI setting prevents the combat update. |
 | Watching | The game has no eligible combat objective to execute this step. |
 | Active | A native combat objective ran for the reported target. This can include observing or waiting. It does not establish a hit. |
 | Faulted | The bridge logged an exception and stopped updating combat on this binding. Switch off and back on to retry. |
 
 ## Scope
+
+AAF does not check the game version before running vanilla combat. The bridge uses game internals that may change between releases.
 
 The bridge uses native perception, objective sorting and updates, and the current human combat objective or the first combat child of a fight-intruders objective. It checks for visible enemies even aboard a friendly submarine for unescorted bots. Objective updates can change the game's objective list and inventory. The bridge does not run the full human controller or recursively execute pursuit, retreat or item-fetching objectives. The movement assignment keeps priority. Full-controller Harmony postfixes remain skipped on claimed steps.
 

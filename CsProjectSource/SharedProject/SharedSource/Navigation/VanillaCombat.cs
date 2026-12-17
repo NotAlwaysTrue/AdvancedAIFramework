@@ -14,8 +14,6 @@ public sealed partial class CharacterAgent
 
     private bool enableCombat, combatAim, combatShoot;
     private float scanTimer;
-    private static readonly bool SupportedBuild =
-        typeof(HumanAIController).Assembly.GetName().Version == new Version(1, 15, 38, 1);
 
     internal void SetVanillaCombat(bool enabled)
     {
@@ -34,7 +32,7 @@ public sealed partial class CharacterAgent
         if (!EnableVanillaCombat || CombatState == VanillaCombatState.Faulted) return;
         ReleaseCombatInputs();
         CombatTargetId = null;
-        if (!SupportedBuild || controller is not HumanAIController human)
+        if (controller is not HumanAIController human)
         {
             CombatState = VanillaCombatState.Unsupported;
             return;
