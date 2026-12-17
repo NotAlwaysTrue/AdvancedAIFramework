@@ -8,7 +8,7 @@ When upgrading from a preview with a separate AAF navigation adapter, disable th
 
 The server or local single-player host opens one PFO query session per round. Startup reports the two loaded module IDs and the detected `exclusion` and `destruction` capabilities. At round end AAF closes the session and reports cost and path request counts. Remote multiplayer clients never start a navigation session.
 
-AAF 1.1.4 supports passage exclusion and obstacle clearance with PFO 1.1.11. The original PFO 1.1.10 release supports ordinary queries only. With that build, an allowed destruction mask still yields only ordinary routes. Requests requiring passage exclusion return `Denied` because the service cannot enforce the exclusion. AAF detects the new properties by their presence in the loaded plugin.
+AAF 1.1.5 supports passage exclusion and obstacle clearance with PFO 1.1.11. The original PFO 1.1.10 release supports ordinary queries only. With that build, an allowed destruction mask still yields only ordinary routes. Requests requiring passage exclusion return `Denied` because the service cannot enforce the exclusion. AAF detects the new properties by their presence in the loaded plugin.
 
 ## Build and deploy
 

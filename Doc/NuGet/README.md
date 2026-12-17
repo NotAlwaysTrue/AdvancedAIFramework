@@ -6,7 +6,7 @@ Add the package to your BaroPlugin project's `CsProjectSource/References.props`.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[1.1.4]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[1.1.5]" PrivateAssets="all" />
 </ItemGroup>
 ```
 
@@ -14,7 +14,7 @@ NuGet imports `build/AdvancedAIFramework.ReferenceAssemblies.targets`. It uses `
 
 Install the matching AAF runtime separately, load it above your plugin and declare the dependency in `filelist.xml`. AAF uses the built-in WayPoint graph by default. Enable PathFinding Overhaul above AAF for [optional mesh navigation](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/COMPAT.md). AAF binds PFO at round start without an additional package reference.
 
-AAF 1.1.4 and PFO 1.1.11 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check the round-start log for `exclusion=True` and `destruction=True`. A successful partial path ends at a working position. Check `NavigationResult.IsPartial` before treating the path as complete.
+AAF 1.1.5 and PFO 1.1.11 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check the round-start log for `exclusion=True` and `destruction=True`. A successful partial path ends at a working position. Check `NavigationResult.IsPartial` before treating the path as complete.
 
 ```xml
 <Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" />

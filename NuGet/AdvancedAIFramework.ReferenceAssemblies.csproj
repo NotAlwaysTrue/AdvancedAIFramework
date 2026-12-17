@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>AdvancedAIFramework.ReferenceAssemblies</PackageId>
-    <PackageVersion>1.1.4</PackageVersion>
+    <PackageVersion>1.1.5</PackageVersion>
     <PackageOutputPath>../bin/Packages</PackageOutputPath>
     <Authors>NotAlwaysTrue</Authors>
     <Description>Barotrauma compile-time references for AdvancedAIFramework on Windows, Linux and macOS. Install the runtime mod separately.</Description>
