@@ -8,7 +8,7 @@ When upgrading from a preview with a separate AAF navigation adapter, disable th
 
 The server or local single-player host opens one PFO query session per round. Startup reports the two loaded module IDs and the detected `exclusion` and `destruction` capabilities. At round end AAF closes the session and reports cost and path request counts. Remote multiplayer clients never start a navigation session.
 
-The original PFO 1.1.10 release supports ordinary queries only. With that build, an allowed destruction mask still yields only ordinary routes. Requests requiring passage exclusion return `Denied` because the service cannot enforce the exclusion. AAF detects the new properties by their presence in the loaded plugin.
+AAF 1.1.4 supports passage exclusion and obstacle clearance with PFO 1.1.11. The original PFO 1.1.10 release supports ordinary queries only. With that build, an allowed destruction mask still yields only ordinary routes. Requests requiring passage exclusion return `Denied` because the service cannot enforce the exclusion. AAF detects the new properties by their presence in the loaded plugin.
 
 ## Build and deploy
 
@@ -59,7 +59,7 @@ character needs to stand. Node and goal positions are world display coordinates.
 
 ## Overlapping surfaces and obstacles
 
-PFO 1.1.10 projects character endpoints onto the nearest traversable face. Equal distances favor a room, then a submarine exterior, moving terrain and finally open water. AAF preserves the selected node's tags, face ID and owner IDs. The first local mesh face may belong to a different layer. See [PFO endpoint projection](https://github.com/NotAlwaysTrue/PathFindingOverhaul/blob/main/Docs/NavMeshQuery.md#endpoint-projection).
+PFO 1.1.11 projects character endpoints onto the nearest traversable face. Equal distances favor a room, then a submarine exterior, moving terrain and finally open water. AAF preserves the selected node's tags, face ID and owner IDs. The first local mesh face may belong to a different layer. See [PFO endpoint projection](https://github.com/NotAlwaysTrue/PathFindingOverhaul/blob/main/Docs/NavMeshQuery.md#endpoint-projection).
 
 * On a node with `RouteTag.Exterior` and a null `HullId`, `SubmarineId` identifies the vessel that owns the mesh. A swimmer outside can follow this node. A character aboard a different vessel still fails the ownership check.
 * A `Breach` node crosses an existing opening. A final `BreakDoor` node marks a working position. The target is in `NavigationResult.DestructionTarget`. The cost and endpoint of a partial route cover only the approach. See [obstacle clearance](NAVIGATION.md#obstacle-clearance) for the execution contract.
