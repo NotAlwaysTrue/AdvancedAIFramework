@@ -23,7 +23,7 @@ Only the publish job can request the short-lived API key via [NuGet Trusted Publ
 
 ## Run a release
 
-1. Check `PackageVersion` in [the package project](../../NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj) and update the [package README](README.md). Confirm the package owner, license terms and the availability of the intended version on nuget.org. No license is declared in the project.
+1. Check `PackageVersion` in [the package project](../../NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj) and update the [package README](README.md). Confirm the package owner, license terms and the availability of the intended version on nuget.org. Verify that the package declares MIT and includes LICENSE.
 2. Select **Actions > NuGet reference assemblies > Run workflow**. Leave `publish_version` empty for a build-only run. Download the `reference-package` artifact and compare its SHA-256 with the run summary if testing locally.
 3. To publish, choose the intended branch under **Use workflow from** (for example, `main`) and enter the exact version from the project without a leading `v`. The run pins checkout to the selected commit, verifies the package repository SHA, compares all six DLLs with the compiler outputs and verifies the artifact checksum before uploading. A version mismatch or duplicate push fails the run. Pushes, tags and releases never start the workflow.
 4. After indexing, update `AdvancedAIFramework.ReferenceAssemblies` in the [template's References.props](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/blob/main/CsProjectSource/References.props) and build the template using nuget.org.

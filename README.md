@@ -17,3 +17,7 @@ AdvancedAIFramework (AAF) runs C# agents in Barotrauma. Your mod supplies the po
 - [Character movement, route queries and custom interpreters](Doc/NAVIGATION.md)
 - [Optional PFO integration and deployment](Doc/COMPAT.md)
 - [Compiler references](Doc/NuGet/README.md) and [NuGet publishing](Doc/NuGet/PUBLISH.md)
+
+## License
+
+Original code and documentation are available under the [MIT License](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/LICENSE). Third-party code and game assets remain subject to their own terms.

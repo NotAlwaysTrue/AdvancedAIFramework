@@ -25,3 +25,7 @@ To build the package from the mod repository root, run the following command. It
 ```powershell
 dotnet pack NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj -c Release -o bin/Packages
 ```
+
+## License
+
+Original code and documentation are available under the [MIT License](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/LICENSE). Third-party code and game assets remain subject to their own terms.
