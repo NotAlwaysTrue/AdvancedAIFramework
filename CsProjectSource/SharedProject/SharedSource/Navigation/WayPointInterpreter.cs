@@ -54,7 +54,7 @@ internal sealed class WayPointInterpreter : IRouteInterpreter<IReadOnlyList<WayP
 
             if (!last && w.ConnectedDoor is { } door)
             {
-                if (door.Impassable || door.Item.ID == request.DeniedPassage) return false;
+                if (door.Impassable || request.Excludes(door.Item.ID)) return false;
                 if (!door.IsFullyOpen && !door.IsBroken)
                 {
                     if (!profile.CanInteract || !Passage(door, previous, profile.InteractionRange, out var op)) return false;

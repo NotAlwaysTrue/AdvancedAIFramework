@@ -10,7 +10,13 @@ namespace AdvancedAIFramework.Compat.Pfo;
 // crosses this boundary. The round owns all references into the other plugin's load context.
 internal sealed class LiveQueries : IDisposable
 {
-    private readonly object humanoid, cost, path;
+    private readonly Type actorType, bounds;
+    private readonly Type api,kind,options,mode;
+    private readonly Func<bool> active,ready;
+    public bool Active => active();
+    public bool Ready => ready();
+    internal static bool Compatible(Assembly assembly) =>
+        assembly.GetType("PathFindingOverhaul.NavMeshQuery")?.GetField("ApiMajor")?.GetRawConstantValue() is 2;
     private readonly ConstructorInfo profile, request;
     private readonly MethodInfo batch;
     private readonly PropertyInfo? exclusion, destruction, target;
@@ -24,7 +30,10 @@ internal sealed class LiveQueries : IDisposable
 
     public LiveQueries(Assembly assembly)
     {
-        Type Api(string name) => assembly.GetType("PathFindingOverhaul." + name, throwOnError: true)!;
+        if (!Compatible(assembly)) throw new NotSupportedException("PFO API major must be 2");
+        api = assembly.GetType("PathFindingOverhaul.NavMeshQuery",true)!;
+        var core = ((Type)api.GetProperty("ContractType")!.GetValue(null)!).Assembly;
+        Type Api(string name) => core.GetType("PathFindingOverhaul." + name, throwOnError: true)!;
         void CheckEnum<T>(string name) where T : struct, Enum
         {
             foreach (var value in Enum.GetValues(Api(name)))
@@ -38,29 +47,21 @@ internal sealed class LiveQueries : IDisposable
         CheckEnum<RouteOperation>("NavOperation");
         CheckEnum<NavigationStatus>("NavQueryStatus");
 
-        var api = Api("NavMeshQuery");
+        options = Api("NavQueryOptions");
+        mode = Api("NavQueryMode");
         var type = Api("NavQueryType");
-        var kind = Api("NavQueryKind");
+        kind = Api("NavQueryKind");
         var caps = Api("NavQueryProfile");
         var query = Api("NavQueryRequest");
-        humanoid = Enum.Parse(type, "Humanoid");
-        cost = Enum.Parse(kind, "GetPathCost");
-        path = Enum.Parse(kind, "FindPath");
-        // The original 1.1.10 assemblies have the same constructors without these properties.
-        exclusion = query.GetProperty("ExcludedPassageId");
-        destruction = query.GetProperty("AllowedDestruction");
-        target = Api("NavQueryResult").GetProperty("DestructionTarget");
-        if (exclusion != null && (!exclusion.CanWrite || exclusion.PropertyType != typeof(ushort?)))
-            throw new NotSupportedException(exclusion.Name);
-        if (destruction != null || target != null)
-        {
-            CheckEnum<NavigationDestruction>("NavDestruction");
-            if (destruction?.CanWrite != true || destruction.PropertyType != Api("NavDestruction") ||
-                target?.PropertyType != Api("NavDestructionTarget"))
-                throw new NotSupportedException("Incomplete PFO destruction API");
-        }
+        CheckEnum<NavigationActorKind>("NavQueryType");
+        actorType = type;
+        bounds = Api("NavBounds");
+        exclusion = query.GetProperty("ExcludedPassages") ?? throw new MissingMemberException("ExcludedPassages");
+        destruction = query.GetProperty("AllowedDestruction") ?? throw new MissingMemberException("AllowedDestruction");
+        target = Api("NavQueryResult").GetProperty("DestructionTarget") ?? throw new MissingMemberException("DestructionTarget");
+        CheckEnum<NavigationDestruction>("NavDestruction");
         profile = caps.GetConstructor([type]) ?? throw new MissingMethodException(caps.Name);
-        request = query.GetConstructor([kind, caps, typeof(Vector2), typeof(Vector2), typeof(float), typeof(int)])
+        request = query.GetConstructor([kind, caps, typeof(System.Numerics.Vector2), typeof(System.Numerics.Vector2), typeof(float), typeof(int)])
             ?? throw new MissingMethodException(query.Name);
         round = api.GetProperty("CurrentRoundId")!.GetMethod!.CreateDelegate<Func<long>>();
         frame = api.GetProperty("CurrentFrame")!.GetMethod!.CreateDelegate<Func<long>>();
@@ -69,13 +70,24 @@ internal sealed class LiveQueries : IDisposable
         if (batch.ReturnType != typeof(Task<>).MakeGenericType(Api("NavQueryResult").MakeArrayType()))
             throw new NotSupportedException(batch.ReturnType.Name);
         Profile(default);
-        session = (IDisposable)api.GetMethod("OpenSession", [Api("NavQuerySettings")])!.Invoke(null, [null])!;
+        session = (IDisposable)api.GetMethod("OpenSession")!.Invoke(null, [null])!;
+        active = session.GetType().GetProperty("Active")!.GetMethod!.CreateDelegate<Func<bool>>(session);
+        ready = session.GetType().GetProperty("Ready")!.GetMethod!.CreateDelegate<Func<bool>>(session);
     }
 
     private object Profile(NavigationProfile p)
     {
-        var value = profile.Invoke([humanoid]);
-        void Set(string key, object data) => value.GetType().GetProperty(key)!.SetValue(value, data);
+        var value = profile.Invoke([Enum.ToObject(actorType,(int)p.Kind)]);
+        void Set(string key, object data) => value.GetType().GetProperty(key)!.SetValue(value, data is Vector2 v ? Numeric(v) : data);
+        if (p.Kind == NavigationActorKind.Vessel)
+        {
+            object Box(NavigationBounds box) => Activator.CreateInstance(bounds,box.Left,box.Bottom,box.Right,box.Top)!;
+            Set("Bounds",Box(p.Bounds));
+            if (p.DockedBounds is { } docked) Set("DockedBounds",Box(docked));
+            if (p.VesselId is { } id) Set("VesselId",id);
+            Set("SafetyMargin",p.SafetyMargin);
+            return value;
+        }
         bool interact = p.CanInteract && p.InteractionRange > 0 && float.IsFinite(p.InteractionRange);
         Set("Width", p.GroundedSize.X);
         Set("Height", p.GroundedSize.Y);
@@ -97,41 +109,94 @@ internal sealed class LiveQueries : IDisposable
         return value;
     }
 
-    internal async Task<NavigationResult[]> Submit(NavigationRequest[] requests, bool findPath, CancellationToken token)
+    private static System.Numerics.Vector2 Numeric(Vector2 v) => new(v.X,v.Y);
+    private static Vector2 Xna(System.Numerics.Vector2 v) => new(v.X,v.Y);
+    private static Vector2 Vector(object value,string name) => Xna(Get<System.Numerics.Vector2>(value,name));
+    private static Vector2? Optional(object value,string key) =>
+        Get<System.Numerics.Vector2?>(value,key) is { } p ? Xna(p) : null;
+    internal object Input(NavigationRequest r, NavigationQueryKind? forced = null)
     {
-        var values = Array.CreateInstance(request.DeclaringType!, requests.Length);
-        for (int i = 0; i < requests.Length; i++)
-        {
-            var r = requests[i];
-            var value = request.Invoke([findPath ? path : cost, Profile(r.Profile), r.Start, r.End, 256f, 512]);
-            if (r.DeniedPassage is ushort id) exclusion!.SetValue(value, id);
-            if (findPath && r.AllowedDestruction != NavigationDestruction.None && destruction != null)
-                destruction.SetValue(value, Enum.ToObject(destruction.PropertyType, (byte)r.AllowedDestruction));
-            values.SetValue(value, i);
-        }
-        var task = (Task)batch.Invoke(null, [values, null, token])!;
+        var k = forced ?? r.Kind;
+        var value = request.Invoke([Enum.Parse(kind,k.ToString()),Profile(r.Profile),Numeric(r.Start),Numeric(r.End),r.Radius,r.MaxFaces]);
+        if (!r.ExcludedPassages.IsDefaultOrEmpty) exclusion!.SetValue(value,r.ExcludedPassages);
+        if (k == NavigationQueryKind.FindPath && r.AllowedDestruction != 0)
+            destruction!.SetValue(value,Enum.ToObject(destruction.PropertyType,(byte)r.AllowedDestruction));
+        value.GetType().GetProperty("KeepRoute")!.SetValue(value,r.KeepRoute);
+        value.GetType().GetProperty("RequestId")!.SetValue(value,r.RequestId);
+        return value;
+    }
+    internal Array Inputs(IReadOnlyList<NavigationRequest> requests,NavigationQueryKind? forced = null)
+    {
+        var values = Array.CreateInstance(request.DeclaringType!,requests.Count);
+        for (int i=0; i<requests.Count; i++) values.SetValue(Input(requests[i],forced),i);
+        return values;
+    }
+    internal object Options(NavigationBudget budget) =>
+        Activator.CreateInstance(options,Enum.ToObject(mode,budget.Throughput ? 1 : 0),budget.MaxExpansions,budget.Timeout)!;
+
+    internal async Task<object> Call(string method, params object?[] args)
+    {
+        var task = (Task)api.GetMethod(method)!.Invoke(null,args)!;
         await task.ConfigureAwait(false);
-        var results = Get<Array>(task, "Result");
+        return Get<object>(task,"Result");
+    }
+
+    internal async Task<NavigationResult[]> Submit(NavigationRequest[] requests,bool? findPath,CancellationToken token,
+        NavigationBudget? budget = null)
+    {
+        var values = Inputs(requests,findPath == null ? null : findPath.Value ? NavigationQueryKind.FindPath : NavigationQueryKind.GetPathCost);
+        var results = (Array)await Call("QueryBatchAsync",values,budget == null ? null : Options(budget),token).ConfigureAwait(false);
         var output = new NavigationResult[results.Length];
-        for (int i = 0; i < results.Length; i++) output[i] = Read(results.GetValue(i)!, findPath);
+        for (int i=0; i<results.Length; i++) output[i] = Read(results.GetValue(i)!,findPath ?? requests[i].Kind == NavigationQueryKind.FindPath);
         return output;
     }
+
+    internal static NavigationValidation Validation(object v) => new(Get<bool>(v,"Valid"),Get<int>(v,"FirstInvalid"),
+        Get<int>(v,"SafeThrough"),Get<int>(v,"SuffixStart"),Get<string?>(v,"Reason"),Get<ushort?>(v,"EntityId"),Get<long>(v,"SnapshotFrame"));
+    internal NavigationSearch Search(object v) => new(Read(Get<object>(v,"Result"),true),Get<IDisposable?>(v,"Search"));
+    internal NavigationRepair Repair(object v) => new(Get<object>(v,"Kind").ToString()!,Read(Get<object>(v,"Result"),true),Get<float>(v,"ReusedDistance"));
+    internal static NavigationEstimate Estimate(object v)
+    {
+        var r = Get<object>(v,"Risk");
+        return new((Reachability)Code(v,"Reachability"),Get<float>(v,"TravelDistance"),Get<float>(v,"EstimatedTime"),
+            Get<int>(v,"InteractionCount"),new(Get<float>(r,"Fire"),Get<float>(r,"Pressure"),Get<float>(r,"Flooding"),
+            Get<float>(r,"OxygenDeficit")),Get<float?>(v,"WorkPointCost"),Get<bool>(v,"RemainingUnknown"),
+            (NavigationDestruction)Code(v,"RequiredCapability"),(NavigationStatus)Code(v,"Status"),
+            Get<long>(v,"RoundId"),Get<long>(v,"SnapshotFrame"));
+    }
+    private static MeshFace Face(object f) => new(Get<long>(f,"FaceId"),Vector(f,"A"),Vector(f,"B"),Vector(f,"C"),
+        (RouteTag)Code(f,"Tags"),Get<ushort?>(f,"SubmarineId"),Get<ushort?>(f,"HullId"),Get<bool>(f,"Traversable"),
+        Get<IEnumerable>(f,"Edges").Cast<object>().Select(e => new MeshEdge(Get<long>(e,"ToFaceId"),Vector(e,"A"),
+            Vector(e,"B"),Get<bool>(e,"Traversable"),(RouteAction)Code(e,"Action"),Get<ushort?>(e,"PassageId"),
+            Get<ushort?>(e,"ArrivalPassageId"), Interaction(e))).ToImmutableArray());
+    private static NavigationPassage Passage(object p) => new(Get<int>(p,"Node"),Get<ushort>(p,"Id"),Vector(p,"Entrance"),
+        Vector(p,"Exit"),Optional(p,"WaitAt"),Get<float>(p,"Distance"));
 
     private static T Get<T>(object value, string key) => (T)value.GetType().GetProperty(key)!.GetValue(value)!;
     private static int Code(object value, string key) => Convert.ToInt32(Get<object>(value, key));
 
     private NavigationResult Read(object value, bool findPath) =>
         new((NavigationStatus)Code(value, "Status"), Get<long>(value, "RoundId"), Get<long>(value, "SubmitFrame"),
-            Get<long>(value, "SnapshotFrame"), Get<float>(value, "Cost"), Get<Vector2?>(value, "Point"))
+            Get<long>(value, "SnapshotFrame"), Get<float>(value, "Cost"), Optional(value, "Point"))
         {
+            RequestId = Get<long>(value,"RequestId"),
+            Route = Get<IDisposable?>(value,"Route"),
+            Passages = Get<object?>(value,"Route") is { } route ?
+                Get<IEnumerable>(route,"Passages").Cast<object>().Select(Passage).ToImmutableArray() : [],
+            Truncated = Get<bool>(value,"Truncated"),
+            Expansions = Get<int>(value,"Expansions"),
+            Faces = Get<IEnumerable>(value,"Faces").Cast<object>().Select(Face).ToImmutableArray(),
             Nodes = findPath ? Get<IEnumerable>(value, "Path").Cast<object>().Select(Node).ToImmutableArray() : [],
             DestructionTarget = target?.GetValue(value) is { } t
                 ? new((NavigationDestruction)Code(t, "Kind"), Get<ushort?>(t, "EntityId"),
-                    Get<int?>(t, "Section"), Get<Vector2>(t, "AimPoint")) : null
+                    Get<int?>(t, "Section"), Vector(t, "AimPoint")) : null
         };
 
-    private static RouteNode Node(object n) => new(Get<Vector2>(n, "Position"), Get<long>(n, "FaceId"),
+    private static RouteNode Node(object n) => new(Vector(n, "Position"), Get<long>(n, "FaceId"),
         (RouteTag)Code(n, "Tags"), (RouteAction)Code(n, "Action"), Get<ushort?>(n, "SubmarineId"), Get<ushort?>(n, "HullId"),
-        Get<object?>(n, "Interaction") is { } op ? new((RouteOperation)Code(op, "Method"), Get<Vector2>(op, "Position"),
-            Get<ushort>(op, "ObjectId"), Get<ushort>(op, "PassageId")) : null, Get<float>(n, "Cost"));
+        Interaction(n), Get<float>(n, "Cost"));
+
+    private static RouteInteraction? Interaction(object n) =>
+        Get<object?>(n, "Interaction") is { } op ? new((RouteOperation)Code(op, "Method"), Vector(op, "Position"),
+            Get<ushort>(op, "ObjectId"), Get<ushort>(op, "PassageId")) : null;
 }

@@ -4,7 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace AdvancedAIFramework.API;
 
 public enum GroupMode { Centralized }
-public enum MissingMemberPolicy { RequireAll }
+public enum MissingMemberPolicy { RequireAll, Independent }
 
 public sealed record GroupOptions
 {
@@ -25,7 +25,7 @@ public sealed record GroupOptions
         FailureThreshold = FailureThreshold
     };
 
-    internal bool Valid => Mode == GroupMode.Centralized && MissingMemberPolicy == MissingMemberPolicy.RequireAll
+    internal bool Valid => Mode == GroupMode.Centralized && Enum.IsDefined(MissingMemberPolicy)
         && MaxMembers > 0 && MaxQueriesPerDecision >= 0 && Timing.Valid;
 }
 
@@ -55,7 +55,16 @@ public sealed record GroupSnapshot<TGlobal, TObservation>(GroupFrame Frame, TGlo
     ImmutableArray<GroupMember<TObservation>> Members);
 
 /// <summary>Resource keys are ordinal and exclusive within a plan. The master checks live ownership.</summary>
-public readonly record struct GroupAction<TAction>(GroupMemberKey Key, TAction Action, string? ExclusiveResource = null);
+public readonly record struct GroupAction<TAction>(GroupMemberKey Key, TAction Action, string? ExclusiveResource = null)
+{
+    public ImmutableArray<GroupMemberKey> DependsOn { get; init; } = [];
+    public string? SharedResource { get; init; }
+}
+
+public interface ILocalGroupRecovery
+{
+    void OnActionsRevoked(long decisionId, ImmutableArray<GroupMemberKey> affected, GroupInvalidation reason);
+}
 
 public sealed record GroupPlan<TAction>(GroupFrame Frame, ImmutableArray<GroupAction<TAction>> Actions)
 {

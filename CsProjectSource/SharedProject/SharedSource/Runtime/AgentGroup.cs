@@ -113,17 +113,51 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
         }
         if (State != AgentState.Stopped)
             ChangeRoster(member.StopReason == AgentStopReason.Faulted
-                ? GroupInvalidation.ExecutionFailed : GroupInvalidation.RosterChanged);
+                ? GroupInvalidation.ExecutionFailed : GroupInvalidation.RosterChanged,member.Id);
     }
 
-    private void ChangeRoster(GroupInvalidation reason)
+    private void ChangeRoster(GroupInvalidation reason,long? memberId = null)
     {
         Context.RosterVersion++;
         bound = roster = null;
         firstGrantDeferred = false;
         next = 0;
         Cancel(reason.ToString());
-        Revoke(reason);
+        if (memberId == null || !RevokeAffected(memberId.Value,reason)) Revoke(reason);
+    }
+
+    private bool RevokeAffected(long id,GroupInvalidation reason)
+    {
+        if (options.MissingMemberPolicy != MissingMemberPolicy.Independent ||
+            master is not ILocalGroupRecovery recovery || Context.ActivePlanId is not long decision ||
+            activeActions == null || master.ResourceVersion != resourceVersion || registry.Time >= expires) return false;
+        var affected = activeActions.Keys.Where(k => k.BindingId == id).ToHashSet();
+        if (affected.Count == 0) return false;
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var (key,action) in activeActions)
+            {
+                if (affected.Contains(key)) continue;
+                if (action.DependsOn.Any(affected.Contains) || action.SharedResource is { } shared &&
+                    affected.Any(k => activeActions[k].SharedResource == shared))
+                    changed |= affected.Add(key);
+            }
+        } while (changed);
+        if (affected.Count == activeActions.Count) return false;
+        var removed = published.Where(m => affected.Any(k => k.BindingId == m.Id)).ToArray();
+        published = published.Except(removed).ToArray();
+        foreach (var key in affected) activeActions.Remove(key);
+        foreach (var member in removed) member.Context.ActivePlanId = null;
+        try
+        {
+            recovery.OnActionsRevoked(decision,[..affected.OrderBy(k => k.BindingId)],reason);
+            resourceVersion = master.ResourceVersion;
+        }
+        catch (Exception ex) { Failure(ex.Message,fatal:true); }
+        finally { foreach (var member in removed) member.Revoke(); }
+        return true;
     }
 
     public bool Pause()
@@ -195,9 +229,10 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
             {
                 member.Refresh();
                 if (activeActions == null || member.State != AgentState.Running ||
-                    member.Agent is not IGroupActionValidator<A> || member.CanExecute(activeActions[member.Key])) continue;
+                    !activeActions.TryGetValue(member.Key,out var action) ||
+                    member.Agent is not IGroupActionValidator<A> || member.CanExecute(action)) continue;
                 Cancel($"Action invalidated by member #{member.Id}");
-                Revoke(GroupInvalidation.ExecutionFailed);
+                if (!RevokeAffected(member.Id,GroupInvalidation.ExecutionFailed)) Revoke(GroupInvalidation.ExecutionFailed);
                 next = 0;
             }
             if (!Running) return;
@@ -211,7 +246,7 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
             foreach (var member in published)
             {
                 if (!Running || !Context.ActivePlanId.HasValue) break;
-                member.Execute(dt);
+                if (member.Context.ActivePlanId == Context.ActivePlanId) member.Execute(dt);
             }
         }
         catch (Exception ex) { Failure(ex.Message, fatal: true); }

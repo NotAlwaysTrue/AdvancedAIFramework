@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><EnableDefaultItems>false</EnableDefaultItems>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <BuildTarget>Client</BuildTarget>
+    <PlatformName>Windows</PlatformName>
+    <DefineConstants>WINDOWS;CLIENT</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <Import Project="../CsProjectSource/BuildData.props" />
+  <Import Project="../CsProjectSource/SharedProject/SharedItems.props" />
+  <ItemGroup><Compile Include="Program.cs" />
+    <Compile Include="../CsProjectSource/SharedProject/SharedSource/**/*.cs" />
+    <Compile Include="../CsProjectSource/ClientProject/ClientSource/**/*.cs" />
+  </ItemGroup>
+  <Target Name="RuntimeFiles" AfterTargets="Build">
+    <ItemGroup>
+      <GameLibs Include="../../../Barotrauma.dll;../../../BarotraumaCore.dll;../../../XNATypes.dll;../../../Farseer.NetStandard.dll;../../../MonoGame.Framework.Windows.NetStandard.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(GameLibs)" DestinationFolder="$(TargetDir)" />
+  </Target>
+</Project>

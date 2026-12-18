@@ -1,0 +1,316 @@
+using System.Collections.Immutable;
+using AdvancedAIFramework.API;
+using AdvancedAIFramework.Navigation;
+using AdvancedAIFramework.Runtime;
+
+static class Program
+{
+    private static int checks;
+    static void Check(bool ok, string name)
+    {
+        if (!ok) throw new InvalidOperationException(name);
+        checks++;
+    }
+
+    sealed class Lease : IDisposable
+    {
+        public int Count;
+        public void Dispose() => Interlocked.Increment(ref Count);
+    }
+
+    sealed class TestProvider(NavigationCapabilities flags) : INavigationService, IIncrementalNavigationService, IRouteRepairService
+    {
+        public string Provider => flags.ToString();
+        public NavigationCapabilities Capabilities => flags;
+        public long RoundId => 1;
+        public long Frame => 1;
+        public Task<NavigationCost[]> CostsAsync(IReadOnlyList<NavigationRequest> requests,CancellationToken token)
+            => throw new InvalidOperationException("Do not submit unsupported work");
+        public int Ordinary, Started, Resumed;
+        public TaskCompletionSource<NavigationResult>? Delayed;
+        public readonly Lease Search = new();
+        public async Task<NavigationRepair> RepairRouteAsync(IDisposable route,int cursor,NavigationRequest request,
+            NavigationBudget budget,CancellationToken token)
+        {
+            if(cursor!=3)throw new Exception("repair cursor lost");
+            return new("Reconnected",await Delayed!.Task,50);
+        }
+        private NavigationResult Success() => new(NavigationStatus.Success,1,1,1) { Nodes=[new(default,1,0,RouteAction.Walk)] };
+        public Task<NavigationResult> FindPathAsync(NavigationRequest request,CancellationToken token)
+        {
+            Ordinary++;
+            return Delayed?.Task ?? Task.FromResult(Success());
+        }
+        public Task<NavigationSearch> BeginSearchAsync(NavigationRequest request,int slice,NavigationBudget budget,CancellationToken token)
+        {
+            Started++;
+            return Task.FromResult(new NavigationSearch(new(NavigationStatus.InProgress,1,1,1),Search));
+        }
+        public Task<NavigationSearch> ContinueSearchAsync(IDisposable handle,int slice,CancellationToken token)
+        {
+            if (handle != Search) throw new InvalidOperationException("Changed search");
+            Resumed++;
+            Search.Dispose();
+            return Task.FromResult(new NavigationSearch(Success(),null));
+        }
+    }
+
+    static void Services()
+    {
+        var basic = new TestProvider(NavigationCapabilities.None);
+        var enhanced = new TestProvider(NavigationCapabilities.Destruction | NavigationCapabilities.Exclusions | NavigationCapabilities.Incremental);
+        var request = new NavigationRequest(default,default,default);
+        Check(NavigationServices.Supports(basic,request),"ordinary provider");
+        request = request with { ExcludedPassages = [411,414] };
+        Check(!NavigationServices.Supports(basic,request),"provider exclusions");
+        request = request with { AllowedDestruction = NavigationDestruction.Door };
+        Check(NavigationServices.Supports(enhanced,request),"provider opt-in");
+        bool suspended = false;
+        NavigationServices.SetDefault(basic,value => suspended = value);
+        long version = NavigationServices.Version;
+        var key = new RouteKey(1,1,1,1,1,"work",1,1,1);
+        using (var route = new RouteQuery(basic,key,request,2))
+            Check(route.Read(basic,key)?.Status == NavigationStatus.Unsupported && basic.Ordinary == 0,"restrictions preserved");
+        using (var route = new RouteQuery(basic,key,default,2))
+            Check(!route.Incremental && route.Read(basic,key)?.Status == NavigationStatus.Success &&
+                basic.Ordinary == 1 && basic.Started == 0,"basic path");
+        basic.Delayed = new();
+        var delayed = new RouteQuery(basic,key,default);
+        var late = new Lease();
+        delayed.Dispose();
+        basic.Delayed.SetResult(new(NavigationStatus.Success,1,1,1) { Route=late });
+        Check(SpinWait.SpinUntil(() => late.Count == 1,1000) &&
+            delayed.Read(basic,key)?.Status == NavigationStatus.Cancelled,"late handle released");
+        Console.WriteLine("PASS basic FindPathAsync, restrictions, late result disposal");
+        using (NavigationServices.Register(enhanced))
+        {
+            Check(suspended && NavigationServices.Current == enhanced &&
+                NavigationServices.Version > version,"preferred provider");
+            using var route = new RouteQuery(enhanced,key,request,2);
+            Check(route.Incremental && route.Read(enhanced,key) == null &&
+                route.Read(enhanced,key)?.Status == NavigationStatus.Success &&
+                enhanced.Started == 1 && enhanced.Resumed == 1 && enhanced.Ordinary == 0 &&
+                enhanced.Search.Count == 1,"one incremental search");
+            Console.WriteLine("PASS enhanced BeginSearchAsync, ContinueSearchAsync");
+            try { NavigationServices.Register(basic); throw new Exception("Duplicate registration"); }
+            catch (InvalidOperationException) { checks++; }
+        }
+        Check(!suspended && NavigationServices.Current == basic &&
+            NavigationServices.Version >= version+2,"old results invalidated");
+        NavigationServices.SetDefault(null,null);
+    }
+
+    static void History()
+    {
+        var history = new EventHistory<ActionReceipt>(16);
+        var scope = new EventScope(1, 2, 3);
+        history.Reset(scope);
+        EventCursor cursor = default;
+        for (int step = 1; step <= 64; step++)
+        {
+            history.Add(new(scope, 4, 5, (step+1)/2, 6, step, ActionKind.Task,
+                step%2 == 0 ? ActionStage.Completed : ActionStage.Requested, null));
+            if (step%8 != 0) continue;
+            var page = history.Read(cursor);
+            Check(page.Events.Length == 8 && page.Events.Count(e => e.Value.Result == ActionStage.Completed) == 4 &&
+                page.Events.All(e => e.Sequence == e.Value.Frame) && page.MissingFrom == null, "2 Hz delivery");
+            cursor = page.Next;
+            Check(history.Read(cursor).Events.Length == 0, "independent cursor");
+        }
+        var gap = history.Read(new(scope, 1));
+        Check(gap is { MissingFrom:2, MissingThrough:48, Earliest:49 }, "overrun");
+        history.Reset(scope with { Episode = 4 });
+        history.Add(default);
+        Check(history.Read(cursor) is { ScopeChanged:true, Events.Length:0 }, "episode isolation");
+        Check(history.Read().Events.Length == 1, "no old events");
+        var combat = new EventHistory<CombatFeedback>(4);
+        for (int i=0; i<8; i++) combat.Add(new(i,VanillaCombatState.Active,7,null,null,null,true,true));
+        Check(combat.Read() is { Earliest:5, MissingThrough:4 } && combat.Read().Events.All(e =>
+            e.Value.Fired == null && e.Value.Damage == null), "attempts do not imply hits");
+    }
+
+    static void Faults()
+    {
+        var wait = new RouteWait();
+        for(int i=0;i<64;i++) wait.Advance(1f/16);
+        Check(!wait.TimedOut(true) && wait.TimedOut(false) && RouteWait.RetryAt(0)*16==12,"G incremental >2s and F retry");
+        var provider=new TestProvider(NavigationCapabilities.None);
+        var key=new RouteKey(1,2,3,4,5,null,6,7,8);
+        foreach(var next in new[]{key with {Generation=6},key with {Binding=3},key with {Episode=4},
+            key with {Round=2},key with {Reservation=8},key with {Request=9},key with {GoalVersion=7}})
+        {
+            using var pending=new RouteQuery(provider,key,default);
+            Check(pending.Read(provider,next)?.Status==NavigationStatus.Cancelled,"G stale identity");
+        }
+        foreach(bool repair in new[]{false,true})
+        foreach(string change in new[]{"progress","reassign","revoke","round"})
+        {
+            provider.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var returned=new Lease();
+            using var original=new Lease();
+            var pending=new RouteQuery(provider,key,default,repair:repair?original:null,cursor:3);
+            if(change=="revoke") pending.Dispose();
+            provider.Delayed.SetResult(new(NavigationStatus.Success,1,1,1)
+                {Route=returned,Nodes=[new(default,1,0,RouteAction.Walk)]});
+            Check(SpinWait.SpinUntil(()=>pending.Completed,1000),"delayed completion");
+            var value=pending.Read(change=="round"?null:provider,change=="reassign"?key with {Generation=6}:key);
+            if(change=="progress") value?.Route?.Dispose();
+            pending.Dispose();
+            Check((value?.Status==NavigationStatus.Success)==(change=="progress") &&
+                returned.Count==1,"G result ownership "+change);
+            Console.WriteLine($"PASS G late repair={repair} change={change} status={value?.Status} releases={returned.Count}");
+        }
+        var obstacle=new NavigationDestructionTarget(NavigationDestruction.Door,414,null,default);
+        Check(CharacterAgent.MayWork(1,1,true,true,obstacle,NavigationDestruction.Door,[]) &&
+            !CharacterAgent.MayWork(1,2,true,true,obstacle,NavigationDestruction.Door,[]) &&
+            !CharacterAgent.MayWork(1,1,false,true,obstacle,NavigationDestruction.Door,[]) &&
+            !CharacterAgent.MayWork(1,1,true,false,obstacle,NavigationDestruction.Door,[]) &&
+            !CharacterAgent.MayWork(1,1,true,true,obstacle,NavigationDestruction.None,[]) &&
+            !CharacterAgent.MayWork(1,1,true,true,obstacle,NavigationDestruction.Door,[414]),"E authorization, tool, contact, exclusion");
+        foreach(var reason in new[]{"death","loss of control","transfer","revoke"})
+        {
+            var q=new PassageCoordinator();
+            q.Request(1,10,1,false,true);
+            q.Release(1);
+            for(int i=2;i<=16;i++)Check(!q.Request(2,10,i,true,false),"H physically blocked "+reason);
+            Check(q.Request(2,10,17,false,false),"H clears without owner callback");
+            q.Release(2);
+            Check(q.Count==0,"H release");
+            Console.WriteLine($"PASS H {reason} release=1 occupied=2..16 granted=17");
+        }
+        var pair=new PassageCoordinator();
+        float queued=0;
+        for(int tick=1;tick<=80;tick++)
+        {
+            Check(!pair.Request(1,10,tick,true,false) && !pair.Request(2,11,tick,true,false),"H adjacent wait");
+            Check(CharacterAgent.Reevaluate(ref queued,1f/16)==(tick==80),"H five seconds");
+        }
+        pair.Release(1);pair.Release(2);
+        Check(pair.Count==0 && CharacterAgent.InCorridor(new(0,25),default,new(0,50)) &&
+            !CharacterAgent.InCorridor(new(100,25),default,new(0,50)),"H no stale queue");
+        var previous = CharacterAgent.ObserveTarget(1,2,null,new(50,40),1);
+        Sighting? Observe(float hiddenX,bool visible) =>
+            CharacterAgent.ObserveTarget(1,2,previous,visible ? new(hiddenX,40) : null,2);
+        Check(Observe(123,false)==Observe(789,false) && Observe(123,false) is {Visible:false,LastSeen:1} &&
+            Observe(123,true)!=Observe(789,true) && CharacterAgent.ObserveTarget(1,2,null,null,2)==null,
+            "I hidden position isolation");
+        var combat=new EventHistory<CombatFeedback>(16);
+        EventCursor cursor=default;
+        for(int step=1;step<=64;step++)
+        {
+            combat.Add(new(step,VanillaCombatState.Active,7,null,null,null,true,step%2==0));
+            if(step%8!=0)continue;
+            var page=combat.Read(cursor);
+            Check(page.Events.Length==8 && page.Events.Count(e=>e.Value.Shooting)==4 &&
+                combat.Read(page.Next).Events.Length==0,"I 16 to 2 Hz combat");
+            cursor=page.Next;
+        }
+        Console.WriteLine("PASS E F G H I contact and authority, 64 ticks, identity, adjacent wait and hidden sightings");
+    }
+
+    static void Queues()
+    {
+        var q = new PassageCoordinator();
+        Check(!q.Request(9,10,1,false,false) && !q.Request(4,10,1,false,false), "collect contenders");
+        Check(!q.Request(9,10,2,false,false) && q.Request(4,10,2,false,false), "stable tie");
+        q.Release(4);
+        Check(!q.Request(9,10,3,true,false), "physical occupant after revoke");
+        Check(q.Request(9,10,4,false,false), "second grant");
+        Check(q.Request(6,11,4,false,true), "allow exit");
+        q.Release(9);
+        q.Release(6);
+        Check(q.Count == 0, "empty queues");
+    }
+
+    static void Groups(MissingMemberPolicy policy)
+    {
+        var registry = new AgentRegistry { Log = Console.WriteLine };
+        registry.Begin();
+        var master = new Master();
+        Check(registry.CreateGroup("Verification",master,master,new() { MissingMemberPolicy=policy,
+            DecisionFrequency=2,ActionLifetime=TimeSpan.FromSeconds(1) },out var group,out _,null), "group");
+        var members = Enumerable.Range(0,4).Select(_ => new Member()).ToArray();
+        foreach (var member in members)
+            Check(group!.TryBind(new object(),member,out _,out _), "member");
+        for(int i=0; i<100 && group!.Metrics.Committed==0; i++)
+        {
+            registry.Tick(.01f);
+            Thread.Sleep(2);
+        }
+        Check(group!.Metrics.Committed == 1 && members.All(m=>m.Active),"first plan");
+        var plan = group.Context.ActivePlanId;
+        members[0].Allowed = false;
+        registry.Tick(.01f);
+        Check(members.Take(3).All(m => !m.Active), "transitive revoke");
+        if (policy == MissingMemberPolicy.Independent)
+        {
+            Check(master.Lost.Length == 3 && members[3].Active &&
+                plan == group.Context.ActivePlanId, "unaffected action retained");
+        }
+        else Check(!members[3].Active && group.Context.ActivePlanId == null,"default atomic policy");
+        registry.Authority = () => false;
+        registry.Tick(.01f);
+        Check(!members.Any(m => m.Active), "authority loss");
+        registry.End(AgentStopReason.RoundEnded);
+    }
+
+    static void Main()
+    {
+        History();
+        Faults();
+        Services();
+        Queues();
+        Groups(MissingMemberPolicy.Independent);
+        Groups(MissingMemberPolicy.RequireAll);
+        Console.WriteLine($"PASS {checks} checks: events, passage occupancy, group dependencies and authority");
+    }
+
+    sealed class Member : IAgent<int,int>, ISimulationAgent, IGroupActionValidator<int>
+    {
+        public bool Active, Allowed = true;
+        public bool CanExecute(GroupAction<int> action) => Allowed;
+        public bool IsValid => true;
+        public int Observe() => 1;
+        public void OnAttached(AgentContext context) { }
+        public void ApplyAction(int action) => Active = true;
+        public void OnActionInvalidated() => Active = false;
+        public void OnSimulationStep(float dt) { }
+        public void OnDetached(AgentStopReason reason) => Active = false;
+    }
+
+    sealed class Master : IGroupAgent<int,int,int>, IGroupPolicy<int,int,int>, ILocalGroupRecovery
+    {
+        public ImmutableArray<GroupMemberKey> Lost = [];
+        public void OnActionsRevoked(long decision,ImmutableArray<GroupMemberKey> affected,GroupInvalidation reason)
+            => Lost = affected;
+        public bool IsValid => true;
+        public long ResourceVersion => 1;
+        public void OnAttached(GroupContext context) { }
+        public int Observe() => 1;
+        public void OnPlanCommitted(GroupPlan<int> plan) { }
+        public bool ValidatePlan(GroupSnapshot<int,int> snapshot,GroupPlan<int> plan) => true;
+        public void OnPlanInvalidated(long id,GroupInvalidation reason) { }
+        public void OnDetached(AgentStopReason reason) { }
+        public ValueTask<GroupPlan<int>> DecideGroupAsync(GroupSnapshot<int,int> input,CancellationToken token)
+        {
+            var m = input.Members;
+            return ValueTask.FromResult(new GroupPlan<int>(input.Frame,[
+                new(m[0].Key,1),
+                new(m[1].Key,1) { DependsOn=[m[0].Key], SharedResource="pair" },
+                new(m[2].Key,1) { SharedResource="pair" },new(m[3].Key,1)]));
+        }
+    }
+}
+
+static class RuntimeReferences
+{
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Register()
+    {
+        System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (context,name) =>
+        {
+            string path = Path.Combine(AppContext.BaseDirectory,name.Name+".dll");
+            return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+        };
+    }
+}

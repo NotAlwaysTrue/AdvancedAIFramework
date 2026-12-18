@@ -13,7 +13,18 @@ public sealed partial class CharacterAgent
     private RouteQuery? query, retiring;
     private NavigationProfile profile;
     private RouteWait wait;
-    private ushort? denied;
+    private ImmutableArray<ushort> denied = [];
+    private readonly Dictionary<ushort,(double Until,string Reason)> refusals = [];
+    private IDisposable? routeHandle;
+    private long routeVersion;
+    private int safeThrough;
+    private Task<NavigationValidation>? validation;
+    private CancellationTokenSource? validationCancel;
+    private double retryAt;
+    private bool blocked;
+    private ImmutableArray<NavigationPassage> passages = [];
+    private double trackingAt;
+    private Vector2 plannedGoal;
     private long refreshFrame, refreshVersion;
     private bool acted, awaitingSupport;
     private float landingTime;
@@ -26,7 +37,11 @@ public sealed partial class CharacterAgent
     {
         if (!BindDestination(Destination)) { Fail("Invalid destination frame"); return; }
         awaitingSupport = false;
-        denied = null;
+        denied = [];
+        refusals.Clear();
+        blocked = false;
+        plannedGoal = destination.Local;
+        trackingAt = context.SimulationTime;
         refreshFrame = 0;
         clearanceTimes?.Clear();
         profile = Profile;
@@ -46,10 +61,23 @@ public sealed partial class CharacterAgent
     private void StopNavigation()
     {
         Retire();
-        route = [];
+        DropRoute();
         candidates.Clear();
         walls?.Clear();
         vessels.Clear();
+    }
+
+    private void DropRoute()
+    {
+        validationCancel?.Cancel();
+        validationCancel?.Dispose();
+        validationCancel = null;
+        validation = null;
+        routeHandle?.Dispose();
+        routeHandle = null;
+        route = [];
+        passages = [];
+        ReleasePassage();
     }
 
     private void Retire()
@@ -75,12 +103,16 @@ public sealed partial class CharacterAgent
             return Fail(reason);
         if (passage.HasValue || cleared)
         {
-            denied = passage ?? denied;
+            if (passage is ushort id)
+            {
+                refusals[id] = (context.SimulationTime+5,reason);
+                denied = [..refusals.Keys];
+            }
             refreshVersion = NavigationServices.Version;
             refreshFrame = NavigationServices.Current?.Frame ?? 0;
         }
         Retire();
-        route = [];
+        DropRoute();
         awaitingSupport = false;
         profile = Profile;
         wait = default;
@@ -125,6 +157,12 @@ public sealed partial class CharacterAgent
     private Intent AwaitRoute(float dt)
     {
         var service = NavigationServices.Current;
+        if (blocked)
+        {
+            if (context.SimulationTime < retryAt) return Stop;
+            blocked = false;
+            wait = default;
+        }
         if (query?.Replaced(service) == true)
         {
             query.Dispose();
@@ -138,7 +176,7 @@ public sealed partial class CharacterAgent
             return Fail("Missing navigation service");
         }
         bool readyToSubmit = wait.Advance(dt);
-        if (wait.Expired) return Fail($"Route timeout ({Progress.QueryStatus})");
+        if (wait.TimedOut(query?.Incremental == true)) return Fail($"Route timeout ({Progress.QueryStatus})");
         if (query == null)
         {
             // Service frame counters have different origins. Keep the refused door across
@@ -166,17 +204,29 @@ public sealed partial class CharacterAgent
             CaptureVessels();
             Trace?.Invoke($"query binding={context.Id} generation={generation} request={Progress.Request} " +
                 $"service={service.GetType().Name} docked={usingDock}");
+            foreach (var id in denied)
+                if (refusals[id].Until <= context.SimulationTime ||
+                    candidates.GetValueOrDefault(id).Item?.GetComponent<Door>() is { IsFullyOpen:true } or { IsBroken:true })
+                    refusals.Remove(id);
+            if (refusals.Count != denied.Length) denied = [..refusals.Keys];
             query = new(service, Key, new(profile, actor.WorldPosition, destination.World, denied, refreshFrame)
             {
+                RequestId = Progress.Request,
+                KeepRoute = service.Capabilities.HasFlag(NavigationCapabilities.Validation),
                 AllowedDestruction = allowed,
                 StartFrame = actor.Submarine is { } sub ? (sub.ID, actor.Position) : null,
                 EndFrame = destination.Frame
-            });
+            },Destination.SearchSlice);
         }
         var result = query.Read(service, Key);
         if (result == null) return Stop;
         Retire();
-        Progress = Progress with { QueryStatus = result.Status };
+        Progress = Progress with { QueryStatus = result.Status, SubmitFrame = result.SubmitFrame,
+            SnapshotFrame = result.SnapshotFrame, Expansions = result.Expansions };
+        routeHandle = result.Route;
+        routeVersion = NavigationServices.Version;
+        passages = result.Passages;
+        safeThrough = routeHandle == null ? int.MaxValue : -1;
         switch (result.Status)
         {
             case NavigationStatus.Success:
@@ -195,6 +245,7 @@ public sealed partial class CharacterAgent
                      (bound[^1].Node.Tags & (RouteTag.Exterior | RouteTag.Sea)) != 0))
                 {
                     Progress = Progress with { QueryStatus = NavigationStatus.NoProjection };
+                    DropRoute();
                     wait.BackOff();
                     break;
                 }
@@ -205,11 +256,19 @@ public sealed partial class CharacterAgent
                      result.Nodes.Any(n => (n.Tags & (RouteTag.Sea | RouteTag.Exterior | RouteTag.Terrain)) != 0)))
                 {
                     Progress = Progress with { QueryStatus = NavigationStatus.Unreachable };
+                    DropRoute();
                     wait.BackOff();
                     break;
                 }
                 Accept(bound);
                 break;
+            case NavigationStatus.Denied:
+            case NavigationStatus.Unreachable:
+                blocked = true;
+                retryAt = RouteWait.RetryAt(context.SimulationTime);
+                Progress = Progress with { State = NavigationState.Blocked, Reason = result.Status.ToString() };
+                break;
+            case NavigationStatus.QueueTimeout:
             case NavigationStatus.QueueFull:
             case NavigationStatus.NotReady:
             case NavigationStatus.BudgetExceeded:
@@ -224,6 +283,24 @@ public sealed partial class CharacterAgent
     private Intent StepNavigation(float dt)
     {
         if (Progress.State == NavigationState.Failed) return Stop;
+        if (task.Motion == Motion.Navigate && NavigationServices.Current == null)
+        {
+            if (NavigationServices.RecoveryFailed)
+            {
+                Progress = Progress with { QueryStatus = NavigationStatus.RecoveryTimeout };
+                return Fail("PFO session recovery timed out");
+            }
+            if (NavigationServices.Recovering)
+            {
+                Retire();
+                DropRoute();
+                wait = default;
+                Progress = Progress with { State = NavigationState.Waiting, DestructionTarget = null, Arrived = false };
+                return Stop;
+            }
+        }
+        if (task.Motion == Motion.Navigate && !route.IsDefaultOrEmpty && routeVersion != NavigationServices.Version)
+            return Replan("Service replaced",cleared:true);
         if (!StationValid)
             return Fail("Station identity or position changed");
         if (usingDock && actor.Submarine is { } current)
@@ -241,11 +318,27 @@ public sealed partial class CharacterAgent
                 return Replan("Docking connection lost");
             }
         }
-        if (Profile != profile) return Replan("Capabilities changed");
+        if (Profile != profile)
+        {
+            denied = [];
+            refusals.Clear();
+            return Replan("Capabilities changed");
+        }
         if (Progress.DestructionTarget != null && obstacleVersion != NavigationServices.Version)
             return Replan("Navigation service changed");
 
         if (route.IsDefaultOrEmpty) return AwaitRoute(dt);
+        // The current operation owns its live checks while the hatch is moving.
+        // Revalidate before crossing, even if the next node was previously safe.
+        if (acted && Progress.Node < route.Length && route[Progress.Node].Node.Interaction is { } pendingOp &&
+            pendingOp.Method != RouteOperation.Ladder)
+        {
+            if (!SameItem(pendingOp.ObjectId) || !SameItem(pendingOp.PassageId)) return Fail("Interaction identity changed");
+            if (Operate(pendingOp, route[Progress.Node].Approach.Delta(actor), dt) is { } command) return command;
+            AdvanceTo(Progress.Node + 1);
+            if (routeHandle != null) safeThrough = Progress.Node - 1;
+        }
+        if (routeHandle != null && Progress.Node < route.Length && !CheckRoute()) return Stop;
         if (awaitingSupport)
         {
             if (!landingPoint.Valid) return Replan("Landing frame removed");
@@ -261,6 +354,8 @@ public sealed partial class CharacterAgent
         }
         while (Progress.Node < route.Length)
         {
+            if (routeHandle != null && Progress.Node > safeThrough) return Stop;
+            if (AwaitPassage(dt)) return Stop;
             var n = route[Progress.Node];
             if (!CanApproach(n)) return Replan("Wrong submarine");
             if (n.Node.Interaction is { } op)
@@ -271,6 +366,7 @@ public sealed partial class CharacterAgent
             else if (Follow(n, dt) is { } movement) return movement;
             AdvanceTo(Progress.Node + 1);
         }
+        ReleasePassage();
         if (Progress.DestructionTarget != null) return PrepareClearance(dt);
         if (AtStation())
         {
@@ -411,8 +507,19 @@ public sealed partial class CharacterAgent
             {
                 if (!Usable(item) || door.IsJammed || door.IsStuck || !Connected(item, door, op.Method))
                     return Replan("Door access denied", op.PassageId);
-                if (delta.LengthSquared() > 20 * 20 || !actor.CanInteractWith(item, checkLinked: false))
+                // A climber is constrained to the ladder axis. Mesh samples can be on
+                // the opposite edge of the ladder, outside the horizontal arrival band.
+                bool aligned = actor.IsClimbing ? Math.Abs(delta.Y) <= 20 : delta.LengthSquared() <= 20 * 20;
+                if (!aligned) return Move(delta, movement, dt);
+                if (!actor.CanInteractWith(item, checkLinked: false))
+                {
+                    if (actor.IsClimbing)
+                    {
+                        var toward = item.WorldPosition - actor.WorldPosition;
+                        return Move(new(0,toward.Y), movement, dt);
+                    }
                     return Move(delta, movement, dt);
+                }
             }
             if ((operating += dt) >= 3) return Replan("Door operation timeout", op.PassageId);
             if (acted || door.IsOpen || door.IsBroken) return Stop;

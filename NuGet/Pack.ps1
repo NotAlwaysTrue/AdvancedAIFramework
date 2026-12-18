@@ -13,7 +13,7 @@ if ($ExpectedVersion -and $ExpectedVersion -cne $version) {
     throw "Requested '$ExpectedVersion' does not match $id $version."
 }
 
-dotnet pack $project -c Release -o "$root/bin/Packages" | Out-Host
+dotnet pack $project -m:1 -c Release -o "$root/bin/Packages" | Out-Host
 if ($LASTEXITCODE) { throw "Pack failed for $project" }
 
 $package = "$root/bin/Packages/$id.$version.nupkg"

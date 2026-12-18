@@ -19,7 +19,8 @@ public sealed partial class CharacterAgent
     // A partial route cannot prove a complete interior docking transfer.
     private NavigationDestruction AllowedDestruction =>
         task.Motion == Motion.Navigate && !usingDock && profile.CanInteract && ClearObstacle != null
-            ? Destination.AllowedDestruction : NavigationDestruction.None;
+            ? Destination.AllowedDestruction & (AvailableTools?.Invoke() ?? NavigationDestruction.All)
+            : NavigationDestruction.None;
 
     private bool BindObstacle(NavigationDestructionTarget obstacle, NavigationResult result)
     {
@@ -66,11 +67,15 @@ public sealed partial class CharacterAgent
         return Stop with { Crouch = route[^1].Node.Action == RouteAction.Crouch };
     }
 
+    internal static bool MayWork(long version,long current,bool contact,bool interactive,
+        NavigationDestructionTarget obstacle,NavigationDestruction allowed,System.Collections.Immutable.ImmutableArray<ushort> denied) =>
+        version == current && contact && interactive && obstacle.ValidFor(allowed,denied);
+
     private void ApplyClearance(float dt)
     {
         var obstacle = Progress.DestructionTarget!;
-        if (obstacleVersion != NavigationServices.Version || !AtWorkPoint || !actor.CanInteract ||
-            !obstacle.ValidFor(AllowedDestruction, denied))
+        if (!MayWork(obstacleVersion,NavigationServices.Version,AtWorkPoint,actor.CanInteract,
+            obstacle,AllowedDestruction,denied))
         {
             Replan("Clearance authorization changed");
             return;
@@ -108,7 +113,14 @@ public sealed partial class CharacterAgent
             Progress = Progress with { DestructionTarget = obstacle };
         }
         var result = ClearObstacle!(actor, obstacle, dt);
-        if (!CanWrite || result == ClearanceResult.Working) return;
+        if (!CanWrite) return;
+        Report(ActionKind.Clearance,Progress.Request,result switch
+        {
+            ClearanceResult.Working => ActionStage.Working,
+            ClearanceResult.Cleared => ActionStage.Completed,
+            _ => ActionStage.Rejected
+        },obstacle.EntityId);
+        if (result == ClearanceResult.Working) return;
         if (result == ClearanceResult.Cleared) Replan("Obstacle cleared", cleared: true);
         else if (obstacle.Kind == NavigationDestruction.Door) Replan("Clearance denied", obstacle.EntityId);
         else Fail("Clearance denied");

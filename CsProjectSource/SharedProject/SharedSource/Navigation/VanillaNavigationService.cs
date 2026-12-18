@@ -5,6 +5,8 @@ namespace AdvancedAIFramework.Navigation;
 // Only value requests and results cross this boundary. The engine is supplied by the simulation pump.
 internal sealed class VanillaNavigationService(long round) : INavigationService
 {
+    public string Provider => "WayPoint";
+    public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions;
     private const int Capacity = 256;
     private readonly object gate = new();
     private readonly Queue<Batch> pending = new();

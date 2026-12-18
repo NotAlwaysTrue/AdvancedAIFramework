@@ -10,7 +10,7 @@ public partial class Plugin
 
     private bool PfoEnabled => ContentPackageManager.EnabledPackages.Regular.Any(p => p.NameMatches("PathFinding Overhaul"));
 
-    private void StartCompatibility()
+    private bool StartCompatibility()
     {
         // At round start all enabled plugin assemblies are already loaded. Never load a DLL from disk.
         try
@@ -23,15 +23,17 @@ public partial class Plugin
             var assembly = AssemblyLoadContext.All.SelectMany(c => c.Assemblies)
                 .SingleOrDefault(a => !a.IsDynamic && a.GetName().Name == "PathFindingOverhaul" + target);
             if (assembly == null) throw new InvalidOperationException("PFO enabled but its assembly was not loaded.");
+            if (!LiveQueries.Compatible(assembly)) return false;
             pfo = new(assembly);
             pfo.Start(message => console.NewMessage(message));
+            return true;
         }
-        catch (Exception ex) { StopCompatibility(ex); }
+        catch (Exception ex) { StopCompatibility(ex); return false; }
     }
 
-    private void UpdateCompatibility()
+    private void UpdateCompatibility(float dt)
     {
-        try { pfo?.Update(); }
+        try { pfo?.Update(dt); }
         catch (Exception ex) { StopCompatibility(ex); }
     }
 

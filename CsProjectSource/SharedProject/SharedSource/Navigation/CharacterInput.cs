@@ -18,7 +18,6 @@ public sealed partial class CharacterAgent
     }
     private static readonly ConditionalWeakTable<AIController, Stamp> Writes = new();
     private bool ownsMove, ownsDown, ownsCrouch, ownsUse;
-    private Vector2 applied;
     private Item? selected;
 
     private bool CanWrite => ready && generation != 0 && AgentRuntime.IsRunning && Owns && Able &&
@@ -43,21 +42,30 @@ public sealed partial class CharacterAgent
         { ReleaseKey(InputType.Use); ownsUse = false; }
         if (intent.Interaction == Interaction.None) return;
         if (intent.Interaction != Interaction.HoldUse && intent.Sequence <= lastSequence) return;
+        Report(ActionKind.Interaction,intent.Sequence,ActionStage.Requested,intent.Target);
         lastSequence = Math.Max(lastSequence, intent.Sequence);
         if (intent.Interaction == Interaction.Release)
         {
-            if (intent.Target == null || selected?.ID == intent.Target) Deselect();
+            bool matches = intent.Target == null || selected?.ID == intent.Target;
+            if (matches) Deselect();
+            Report(ActionKind.Interaction,intent.Sequence,matches ? ActionStage.Completed : ActionStage.Rejected,intent.Target);
             return;
         }
         if (intent.Target is not { } id || !LiveItem(id) || !actor.CanInteract || !ValidateInteraction(id) ||
             !actor.CanInteractWith(TrackedItem(id), false) || !TrackedItem(id).IsInteractable(actor))
-        { feedback = "denied"; if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; } return; }
+        { Report(ActionKind.Interaction,intent.Sequence,ActionStage.Rejected,intent.Target,"Access denied"); feedback = "denied"; if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; } return; }
+        Report(ActionKind.Interaction,intent.Sequence,ActionStage.Attempted,id);
         var item = TrackedItem(id);
         if (intent.Interaction == Interaction.HoldUse)
         {
             if (actor.SelectedItem == item || actor.SelectedSecondaryItem == item)
-            { actor.SetInput(InputType.Use, false, true); ownsUse = true; }
-            else if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; }
+            { actor.SetInput(InputType.Use, false, true); ownsUse = true;
+              Report(ActionKind.Interaction,intent.Sequence,ActionStage.Working,id); }
+            else
+            {
+                if (ownsUse) { ReleaseKey(InputType.Use); ownsUse = false; }
+                Report(ActionKind.Interaction,intent.Sequence,ActionStage.Rejected,id,"Item not selected");
+            }
             return;
         }
         Attempts++;
@@ -66,6 +74,7 @@ public sealed partial class CharacterAgent
         bool ok = item.TryInteract(actor, forceSelectKey: select, forceUseKey: !select);
         if (!CanWrite) return;
         if (!alreadySelected && (actor.SelectedItem == item || actor.SelectedSecondaryItem == item)) selected = item;
+        Report(ActionKind.Interaction,intent.Sequence,ok || selected == item ? ActionStage.Completed : ActionStage.Rejected,id);
         feedback = selected == item ? "selected" : ok ? "attempted" : "rejected";
     }
 
@@ -107,8 +116,7 @@ public sealed partial class CharacterAgent
         }
         anim.IgnorePlatforms = ownsDown = intent.Motion == Motion.Drop ||
             (actor.IsClimbing && selected != null && actor.SelectedSecondaryItem == selected);
-        applied = actor.ApplyMovementLimits(d, anim.GetCurrentSpeed(intent.Run && actor.CanRun));
-        anim.TargetMovement = applied;
+        anim.TargetMovement = actor.ApplyMovementLimits(d, anim.GetCurrentSpeed(intent.Run && actor.CanRun));
         ownsMove = true;
         Commands++;
         LastExecutedPlanId = context.ActivePlanId;
@@ -140,7 +148,9 @@ public sealed partial class CharacterAgent
         if (Owns && AgentRuntime.Registry.Authority() && Active.GetValueOrDefault(controller) == this)
         {
             var anim = actor.AnimController;
-            if (ownsMove && anim.TargetMovement == applied) anim.TargetMovement = Vector2.Zero;
+            // Animation can normalize or clamp our command between writes. Ownership
+            // is established by the binding, authority and controller checks above.
+            if (ownsMove) anim.TargetMovement = Vector2.Zero;
             if (ownsDown) anim.IgnorePlatforms = false;
             if (ownsUse) ReleaseKey(InputType.Use);
             if (ownsCrouch)
@@ -192,6 +202,7 @@ public sealed partial class CharacterAgent
                 }
                 a.Interact();
                 a.PrepareCombat(__0);
+                a.RecordCombat();
                 a.LogWrite("input");
             }
             catch (Exception ex) { a.FailControl(ex); }
@@ -231,6 +242,7 @@ public sealed partial class CharacterAgent
             if (!stamp.Current && !a.Claim(stamp))
             {
                 ai.Update(dt);
+                if (a.yieldedEnemy != null) a.RecordCombat();
                 a.LogWrite("vanilla");
                 return;
             }
@@ -238,6 +250,12 @@ public sealed partial class CharacterAgent
             stamp.Driven = true;
             try
             {
+                if (a.yieldedEnemy != null)
+                {
+                    a.ready = false;
+                    a.LogWrite("yield");
+                    return;
+                }
                 a.Drive(dt);
                 if (a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
                 a.ready = false;

@@ -71,20 +71,19 @@ public partial class Plugin : IBarotraumaPlugin
         current = session;
         AgentRuntime.Registry.Begin();
         if (!AgentRuntime.IsRunning) return;
-        // An enabled PFO package owns pathfinding even if its session cannot start or later closes.
-        if (PfoEnabled)
-        {
-            StartCompatibility();
-            return;
-        }
+        bool enabled = PfoEnabled;
+        if (enabled && StartCompatibility()) return;
+        NavigationServices.SelectionReason = enabled ? "PFO API incompatible or unavailable" : "PFO disabled or missing";
+        console.NewMessage($"[AAF] WayPoint: {NavigationServices.SelectionReason}, isolated graph={enabled}");
         vanilla = new(AgentRuntime.Metrics.RoundId);
-        pathFinder = new(vanilla.RoundId);
+        pathFinder = new(vanilla.RoundId,enabled,message => console.NewMessage(message));
         RouteInterpreters.Begin(new WayPointInterpreter());
         NavigationServices.SetDefault(vanilla, vanilla.Suspend);
     }
 
     private void StopNavigation()
     {
+        CharacterAgent.PassageReservations.Clear();
         StopCompatibility();
         NavigationServices.SetDefault(null, null);
         RouteInterpreters.End();
@@ -102,7 +101,7 @@ public partial class Plugin : IBarotraumaPlugin
             else
             {
                 RouteInterpreters.Tick();
-                UpdateCompatibility();
+                UpdateCompatibility(dt);
                 vanilla?.Tick(pathFinder!.Search);
             }
         }

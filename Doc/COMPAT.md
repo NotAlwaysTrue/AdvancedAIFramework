@@ -1,65 +1,27 @@
-# AAF - Compat
+# Navigation compatibility in 2.0.0
 
-Compatibility modules ship inside the AdvancedAIFramework content package. Enable AAF once on the server and clients. There is no separate compatibility package to install or enable.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.0.0-preview. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
-## PathFinding Overhaul
+| Available provider | Selection | Supported work |
+| --- | --- | --- |
+| AAF alone | Built-in WayPoint graph | Ordinary character paths and costs, custom interpreters |
+| PFO 1.1.10, 1.1.11 or 1.1.12 | Built-in WayPoint graph | AAF bypasses legacy query and patched PathFinder entry points |
+| PFO 2.0.0 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries and passage metadata |
+| Third-party service | Exclusive registration | Check Provider, Capabilities and the corresponding optional interfaces |
 
-When upgrading from a preview with a separate AAF navigation adapter, disable that adapter. To use PFO, enable PathFinding Overhaul above AdvancedAIFramework. The AAF manifest declares an optional dependency. AAF detects the enabled package and its loaded plugin at round start, then binds the public NavMeshQuery API. Without PFO, AAF uses the [built-in WayPoint service](NAVIGATION.md). Both backends use the same policy and route executor.
+A live PFO 2 session that loses its round binding enters recovery. AAF retries after 0.1, 0.2 and 0.4 seconds, then every 0.5 seconds up to NavigationServices.RecoveryTimeoutSeconds (default 5). A timeout is terminal for that recovery attempt. Do not switch an active task to a less capable provider. Read NavigationServices.SelectionReason and Version and discard results from previous registrations, rounds, episodes, goals or grants.
 
-The server or local single-player host opens one PFO query session per round. Startup reports the two loaded module IDs and the detected `exclusion` and `destruction` capabilities. At round end AAF closes the session and reports cost and path request counts. Remote multiplayer clients never start a navigation session.
+## Migrating a policy
 
-AAF 1.1.5 supports passage exclusion and obstacle clearance with PFO 1.1.11. The original PFO 1.1.10 release supports ordinary queries only. With that build, an allowed destruction mask still yields only ordinary routes. Requests requiring passage exclusion return `Denied` because the service cannot enforce the exclusion. AAF detects the new properties by their presence in the loaded plugin.
+* Implement Provider and Capabilities for INavigationService. Set NavigationCapabilities.None for a basic provider. Check NavigationServices.Supports before submitting restrictions. Never silently discard a refused passage or an explicit destructive requirement.
+* Replace a single DeniedPassage with NavigationRequest.ExcludedPassages, an immutable list of passage IDs. A denied door may already be open. Exclusions apply to clearance as well as edge selection. Preserve DeniedFrame to require a newer snapshot.
+* AAF positions remain in Microsoft.Xna.Framework.Vector2. The PFO 2 query contract uses System.Numerics.Vector2 and lives in PathFindingOverhaul.Core. Only direct PFO consumers need those references. For creatures and vessels set NavigationProfile.Kind and the appropriate sizes, bounds, vessel ID, docked bounds and safety margin.
+* Use INavigationQueryService.QueryBatchAsync for ordered mixed requests. Set Kind, RequestId, Radius and MaxFaces. Inspect per-result status and truncation before relying on local mesh coverage. IRouteEstimationService distinguishes Complete, WorkPoint, Unknown and Unreachable. Treat RemainingUnknown as a request to replan after work. Require both task permission and a usable tool before choosing destructive work.
+* KeepRoute requests an owned route handle. Use IRouteValidationService before advancing and IRouteRepairService for a replacement from the current position. Never advance beyond SafeThrough on failure. Dispose superseded handles including late results. IIncrementalNavigationService allows one slice at a time. Continue InProgress with the returned handle and cancel it on revocation.
+* MissingMemberPolicy.RequireAll remains the group default. To isolate failures implement ILocalGroupRecovery, enable Independent and describe dependencies using DependsOn and SharedResource. OnActionsRevoked releases the affected leases. Unaffected leases keep their original deadline. Pause, expiry and unknown resource changes invalidate the group.
+* Read CharacterAgent.Receipts and CombatEvents using Read(cursor). Save page.Next per consumer. Handle ScopeChanged and MissingFrom through MissingThrough before acting. Navigation completion reports arrival. Supply ITaskProgressReader.Read for business completion. A completed interaction alone cannot establish that an item is repaired.
+* ObservePerception enables observer-scoped sightings and last-seen positions. ObservePrivileged requires EnablePrivilegedObservation and belongs only in authorized debugging tools. Set ReadCombatEquipment to supply weapon and ammunition readiness. Unknown firing or damage stays nullable. YieldToVanillaCombat lets the vanilla objective select threats and temporarily take control.
 
-## Build and deploy
+## Rollback
 
-Compatibility code in `CsProjectSource/SharedProject/SharedSource/Compat/PFO` is compiled directly into the AAF main assembly. The standard AAF build and public compiler package do not require PFO source, libraries or NuGet packages.
-
-From the AAF checkout, build the six runtime targets as follows.
-
-```powershell
-foreach ($os in 'Windows','Linux','Mac') {
-    foreach ($side in 'Client','Server') {
-        dotnet build "CsProjectSource/${side}Project/$os$side.csproj" -c Release
-        if ($LASTEXITCODE) { throw "Build failed for $os $side" }
-    }
-}
-```
-
-Deploy the root `filelist.xml`, `PluginInfo.xml` and `bin` together in `LocalMods/AdvancedAIFramework`. Each runtime target uses one `AdvancedAIFramework{Client|Server}.dll`.
-
-## Adding a module
-
-Give each integration a separate `SharedSource/Compat/<name>` directory. Declare optional dependencies in the root filelist. Bind only public APIs from the enabled plugin and convert third-party data into AAF values inside the module. Keep references scoped to an authoritative round. Close subscriptions and outstanding work on round end, reload and loss of authority. An unavailable integration should leave the default service usable.
-
-## Route identity
-
-Call `CharacterAgent.TrackItem` for the original station item and every action object and passage
-on a supplied route. On a door step the passage is the **door item**. Its linked gap is validated
-separately. A ladder uses its own item ID in both fields. An interaction position denotes where the
-character needs to stand. Node and goal positions are world display coordinates.
-
-## Query behavior
-
-* One session serves all owners during a round. It waits for a complete update before accepting requests.
-  Each cost result corresponds to the same input index, including failures without a bound snapshot.
-* A full route uses the same shape, species and abilities as candidate costs. AAF validates the initiating
-  binding, task and request on the simulation thread. Query continuations retain value data only.
-* After a refusal, wait for a frame newer than `DeniedFrame`. AAF passes `DeniedPassage` to
-  `ExcludedPassageId` for both costs and paths. PFO computes the detour within one snapshot,
-  including either end of a docking connection. An unreachable result with an exclusion maps
-  to `Denied`. A stale entry in a cost batch returns `NotReady` at its own index.
-* `CostsAsync` ranks complete routes only. `FindPathAsync` passes the requested
-  `AllowedDestruction` mask. A budget failure returns `BudgetExceeded` without usable nodes.
-  A later attempt uses a new snapshot.
-* [Interior points and operations](NAVIGATION.md#moving-and-docked-submarines) follow their own vessel.
-  With PFO enabled, AAF does not initialize its WayPoint service or built-in WayPoint interpreter.
-  This applies to same-vessel and cross-vessel navigation, including PFO startup or session failures.
-  A docked transfer requires a PFO route through the docking passage to the destination interior.
-  The executor checks the entire path for outside detours before operating the first door.
-
-## Overlapping surfaces and obstacles
-
-PFO 1.1.11 projects character endpoints onto the nearest traversable face. Equal distances favor a room, then a submarine exterior, moving terrain and finally open water. AAF preserves the selected node's tags, face ID and owner IDs. The first local mesh face may belong to a different layer. See [PFO endpoint projection](https://github.com/NotAlwaysTrue/PathFindingOverhaul/blob/main/Docs/NavMeshQuery.md#endpoint-projection).
-
-* On a node with `RouteTag.Exterior` and a null `HullId`, `SubmarineId` identifies the vessel that owns the mesh. A swimmer outside can follow this node. A character aboard a different vessel still fails the ownership check.
-* A `Breach` node crosses an existing opening. A final `BreakDoor` node marks a working position. The target is in `NavigationResult.DestructionTarget`. The cost and endpoint of a partial route cover only the approach. See [obstacle clearance](NAVIGATION.md#obstacle-clearance) for the execution contract.
+Keep the previous runtime and compiler packages together. Restore the entire earlier set and rebuild dependent mods. Remove the Core runtime from the old PFO installation. Legacy WayPoint fallback only covers AAF navigation selection.

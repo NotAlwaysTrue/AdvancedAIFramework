@@ -256,6 +256,11 @@ internal sealed partial class AgentGroup<G, T, A>
                 Reject($"Wrong member key for #{member.Id}");
                 return;
             }
+            if (action.DependsOn.IsDefault || action.DependsOn.Any(k => !actions.ContainsKey(k)))
+            {
+                Reject("Unknown action dependency");
+                return;
+            }
             bool allowed = member.CanExecute(action);
             if (pending != request) return;
             if (!allowed)
@@ -310,10 +315,12 @@ internal sealed partial class AgentGroup<G, T, A>
         foreach (var member in frozen)
         {
             if (Context.ActivePlanId != frame.GroupDecisionId) break;
-            if (member.Apply(actions[member.Key].Action, request)) continue;
-            Revoke(GroupInvalidation.ExecutionFailed);
+            if (!actions.TryGetValue(member.Key, out var assignment)) continue;
+            if (member.Apply(assignment.Action, request)) continue;
+            if (!RevokeAffected(member.Id,GroupInvalidation.ExecutionFailed))
+                Revoke(GroupInvalidation.ExecutionFailed);
             next = 0;
-            break;
+            if (Context.ActivePlanId != frame.GroupDecisionId) break;
         }
     }
 }

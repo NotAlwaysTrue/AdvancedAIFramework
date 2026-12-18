@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformName>Windows</PlatformName>
+    <BuildTarget Condition="'$(BuildTarget)' == ''">Client</BuildTarget>
+    <AssemblyName>Solo$(BuildTarget)</AssemblyName>
+    <DefineConstants Condition="'$(BuildTarget)' == 'Client'">$(DefineConstants);CLIENT</DefineConstants>
+    <OutputPath>bin/$(BuildTarget)/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="GameVersion" Value="1.15.38.1" />
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
+    <PackageReference Include="System.Collections.Immutable" Version="9.0.0" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" Version="1.15.38.1" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="1.15.38.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="PathFindingOverhaulClient"><HintPath>../../../../PathFindingOverhaul/bin/Windows/Client/PathFindingOverhaulClient.dll</HintPath></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="PathFindingOverhaul.Core"><HintPath>../../../../PathFindingOverhaul/bin/Windows/Client/PathFindingOverhaul.Core.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

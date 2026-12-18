@@ -13,23 +13,51 @@ internal sealed class RouteQuery : IDisposable
     private readonly long version = NavigationServices.Version;
     private NavigationResult? result;
     private int disposed;
+    private readonly int slice;
+    private IDisposable? search;
+    private readonly object sync = new();
+    private bool claimed;
+    internal bool Incremental => slice > 0;
 
-    internal RouteQuery(INavigationService service, RouteKey key, NavigationRequest request)
+    internal RouteQuery(INavigationService service, RouteKey key, NavigationRequest request,int expansions = 0,IDisposable? repair = null,int cursor = 0)
     {
         this.service = service;
         this.key = key;
         round = service.RoundId;
         frame = service.Frame;
-        _ = Submit(request, cancel.Token);
+        if (repair == null && service is IIncrementalNavigationService &&
+            service.Capabilities.HasFlag(NavigationCapabilities.Incremental)) slice = Math.Max(0,expansions);
+        _ = Submit(request,cancel.Token,repair,cursor);
     }
 
-    private async Task Submit(NavigationRequest request, CancellationToken token)
+    private async Task Submit(NavigationRequest request,CancellationToken token,IDisposable? repair,int cursor)
     {
         NavigationResult value;
-        try { value = await service.FindPathAsync(request, token).ConfigureAwait(false); }
+        IDisposable? next = null;
+        try
+        {
+            if (!NavigationServices.Supports(service,request))
+                value = new(NavigationStatus.Unsupported,round,frame,0) { Reason = "Required navigation capability unavailable" };
+            else if (repair != null && service is IRouteRepairService local)
+                value = (await local.RepairRouteAsync(repair,cursor,request,new(),token).ConfigureAwait(false)).Result;
+            else if (Incremental && service is IIncrementalNavigationService incremental)
+            {
+                var step = search == null ?
+                    await incremental.BeginSearchAsync(request,slice,new(),token).ConfigureAwait(false) :
+                    await incremental.ContinueSearchAsync(search,slice,token).ConfigureAwait(false);
+                next = step.Search;
+                value = step.Result;
+            }
+            else value = await service.FindPathAsync(request, token).ConfigureAwait(false);
+        }
         catch (OperationCanceledException) { value = new(NavigationStatus.Cancelled, round, frame, 0); }
         catch (Exception ex) { value = new(NavigationStatus.InternalError, round, frame, 0) { Reason = ex.Message }; }
-        Volatile.Write(ref result, value);
+        lock (sync)
+        {
+            if (disposed != 0) { next?.Dispose(); value.Route?.Dispose(); }
+            else search = next;
+            Volatile.Write(ref result,value);
+        }
     }
 
     internal bool Completed => Volatile.Read(ref result) != null;
@@ -44,17 +72,29 @@ internal sealed class RouteQuery : IDisposable
             return new(NavigationStatus.RoundEnded, round, frame, 0);
         var value = Volatile.Read(ref result);
         if (value == null) return null;
+        if (value.Status == NavigationStatus.InProgress && search != null && Incremental)
+        {
+            Volatile.Write(ref result,null);
+            _ = Submit(default,cancel.Token,null,0);
+            return null;
+        }
         if (value.RoundId != round) return new(NavigationStatus.RoundEnded, round, frame, 0);
         if (value.Status == NavigationStatus.Success && (value.SubmitFrame != frame ||
             value.SnapshotFrame < frame || value.SnapshotFrame > service.Frame ||
             frame <= 0 || value.Nodes.IsDefaultOrEmpty))
             return new(NavigationStatus.Cancelled, round, frame, 0) { Reason = "Invalid route snapshot" };
+        claimed = true;
         return value;
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        lock (sync)
+        {
+            search?.Dispose();
+            if (!claimed) result?.Route?.Dispose();
+        }
         cancel.Cancel();
         cancel.Dispose();
     }
@@ -64,7 +104,9 @@ internal struct RouteWait
 {
     private float elapsed, delay;
     private int failures;
+    internal static double RetryAt(double now) => now + .75;
     internal bool Expired => elapsed >= 2;
+    internal bool TimedOut(bool incremental) => !incremental && Expired;
     internal bool Advance(float dt)
     {
         elapsed += dt;

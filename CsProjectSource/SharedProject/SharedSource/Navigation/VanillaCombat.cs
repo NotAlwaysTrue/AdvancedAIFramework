@@ -3,12 +3,44 @@ using Barotrauma;
 
 namespace AdvancedAIFramework.Navigation;
 
-public enum VanillaCombatState { Disabled, Unsupported, Deferred, Watching, Active, Faulted }
 
 public sealed partial class CharacterAgent
 {
     /// <summary>Opt into vanilla human combat objectives while AAF owns movement.</summary>
     public bool EnableVanillaCombat { get => enableCombat; init => enableCombat = value; }
+    /// <summary>When native combat selects an enemy, relinquish movement too until combat ends.</summary>
+    public bool YieldToVanillaCombat { get; init; }
+    private Character? yieldedEnemy;
+
+    private bool YieldCombat()
+    {
+        if (!YieldToVanillaCombat || !enableCombat || controller is not HumanAIController human) return false;
+        if (yieldedEnemy == null && CombatState == VanillaCombatState.Active && CombatTargetId is ushort target &&
+            Entity.FindEntityByID(target) is Character enemy)
+        {
+            Release();
+            ReleasePassage();
+            Retire();
+            DropRoute();
+            yieldedEnemy = enemy;
+        }
+        if (yieldedEnemy == null) return false;
+        if (yieldedEnemy is { Removed:false, IsDead:false, IsIncapacitated:false } threat &&
+            !human.IsFriendly(threat) && human.ObjectiveManager.CurrentObjective is AIObjectiveCombat or AIObjectiveFightIntruders)
+        {
+            CombatState = VanillaCombatState.Active;
+            CombatTargetId = threat.ID;
+            Progress = Progress with { State = NavigationState.Yielded, Reason = "Vanilla combat", Arrived = false };
+            return true;
+        }
+        yieldedEnemy = null;
+        CombatTargetId = null;
+        CombatState = VanillaCombatState.Watching;
+        if (Navigating(task.Motion)) Replan("Combat ended",cleared:true);
+        else Progress = Progress with { State = NavigationState.Basic, Reason = "Combat ended" };
+        return false;
+    }
+
     public VanillaCombatState CombatState { get; private set; }
     public ushort? CombatTargetId { get; private set; }
 
@@ -101,10 +133,11 @@ public sealed partial class CharacterAgent
 
             // Combat normally runs concurrently with chase/retreat. TryComplete would
             // execute those children too, overriding the assigned route.
-            combat.Act(dt);
+            if (!YieldToVanillaCombat) combat.Act(dt);
             if (!CanWrite) return;
             CombatTargetId = enemy.ID;
             CombatState = VanillaCombatState.Active;
+            if (YieldToVanillaCombat) YieldCombat();
         }
         finally
         {

@@ -55,7 +55,8 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             return new(size, size, crouch, floor + size.Y / 2, floor + crouch.Y / 2,
                 anim.CanWalk, anim.SwimSlowParams != null, anim.CanWalk && actor.SelectedBy == null &&
                 crouch.Y > 0 && crouch.Y < size.Y, actor.CanClimb, interact, interact ? 120 : 0,
-                actor.SpeciesName.Value);
+                actor.SpeciesName.Value)
+            { Kind = controller is HumanAIController ? NavigationActorKind.Humanoid : NavigationActorKind.Creature };
         }
     }
 
@@ -133,6 +134,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     public void OnAttached(AgentContext value)
     {
         context = value;
+        RefreshScope();
         observedDecision = -1;
         if (!AgentRuntime.IsRunning || !Owns || controller is not (HumanAIController or EnemyAIController))
             throw new InvalidOperationException("Requires a live local AI controller.");
@@ -141,6 +143,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
 
     public Snapshot Observe()
     {
+        RefreshScope();
         var currentGoal = configured is { Valid: true } point ? point.World : goal;
         // The runtime increments DecisionId immediately before capturing a policy snapshot.
         // Later status reads must not replace the coordinates echoed by that in-flight decision.
@@ -151,7 +154,9 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
         }
         return new(version, actor.WorldPosition, currentGoal, actor.AnimController.InWater,
             actor.IsClimbing, target?.ID, actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID, node, feedback)
-            { Available = Owns && Able, Skill = Skill, Profile = Profile, Progress = Progress };
+            { Available = Owns && Able, Skill = Skill, Profile = Profile, Progress = Progress,
+              Tools = ClearObstacle != null ? AvailableTools?.Invoke() ?? 0 : 0,
+              Perception = ObservePerception ? ObserveSight() : null, Combat = combatFeedback };
     }
 
     private static bool Navigating(Motion motion) =>
@@ -168,6 +173,8 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             if (action.Motion != Motion.Navigate && preset.IsDefaultOrEmpty) return false;
             if (action.Motion != Motion.FollowPath && action.Goal == null) return false;
             if (action.Goal is { } g && (!float.IsFinite(g.Position.LengthSquared()) ||
+                g.SearchSlice < 0 || !(g.TrackingTolerance >= 0 && float.IsFinite(g.TrackingTolerance)) ||
+                !(g.TrackingInterval >= 0 && float.IsFinite(g.TrackingInterval)) ||
                 !float.IsFinite(g.Tolerance) || g.Tolerance <= 0 || g.ItemId is { } item && !LiveItem(item))) return false;
             if (action.Goal is { WorldFixed: true, SubmarineId: not null }) return false;
             if (action.Goal is { } goal && (goal.AllowedDestruction & ~NavigationDestruction.All) != 0) return false;
@@ -197,6 +204,27 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             OnActionInvalidated();
             return;
         }
+        if (generation != 0 && next.Motion == Motion.Navigate && task.Motion == next.Motion &&
+            next.Goal is { } moving && task.Goal is { } old && old != moving &&
+            (old with { Position = moving.Position }) == moving && task.Version == next.Version &&
+            next.ReservationVersion == task.ReservationVersion && next.Station == task.Station)
+        {
+            var previous = destination;
+            if (BindDestination(moving))
+            {
+                task = task with { Goal = moving };
+                var offset = destination.Local-plannedGoal;
+                if (previous.Vessel != destination.Vessel || Math.Abs(offset.Y) > moving.TrackingTolerance ||
+                    Hull.FindHull(previous.World) != Hull.FindHull(destination.World) ||
+                    (offset.Length() > moving.TrackingTolerance && context.SimulationTime >= trackingAt))
+                {
+                    plannedGoal = destination.Local;
+                    trackingAt = context.SimulationTime+Math.Max(0,moving.TrackingInterval);
+                    blocked = false;
+                    Replan("Tracked goal moved",cleared:true);
+                }
+            }
+        }
         if (generation == 0 || next.Motion != task.Motion || next.Version != task.Version ||
             next.Station != task.Station || next.Goal != task.Goal || next.ReservationVersion != task.ReservationVersion ||
             next.AllowReplan != task.AllowReplan)
@@ -207,11 +235,19 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             lastSequence = -1;
             Progress = new() { Generation = generation, Station = task.Station, GoalVersion = task.Goal?.Version ?? 0,
                 ReservationVersion = task.ReservationVersion, PlanId = context.ActivePlanId, State = NavigationState.Basic };
-            if (Navigating(task.Motion)) StartNavigation(task, preset);
+            RefreshScope();
+            stages.Clear();
+            if (Navigating(task.Motion))
+            {
+                Report(ActionKind.Navigation,task.Sequence,ActionStage.Requested,task.Goal?.ItemId);
+                StartNavigation(task,preset);
+            }
         }
         task = next;
         Progress = Progress with { PlanId = context.ActivePlanId };
+        if (YieldCombat()) return;
         intent = Navigating(task.Motion) ? StepNavigation(dt) : task;
+        ReportProgress();
         node = Progress.Node;
         if (Progress.State == NavigationState.Failed) { RevokeControl(); return; }
         preparedStep = context.SimulationStep;
@@ -233,6 +269,9 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     {
         ready = false;
         if (generation == 0) return;
+        foreach (var (kind,action) in stages.ToArray())
+            Report(kind,action.Sequence,ActionStage.Interrupted,task.Goal?.ItemId ?? task.Target,"Authorization ended");
+        yieldedEnemy = null;
         generation = 0;
         if (Progress.State != NavigationState.Failed)
             Progress = Progress with { State = NavigationState.Cancelled, Arrived = false, DestructionTarget = null };

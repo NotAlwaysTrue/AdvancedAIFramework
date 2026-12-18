@@ -3,21 +3,98 @@ using System.Diagnostics;
 
 namespace AdvancedAIFramework.Compat.Pfo;
 
-internal sealed class QueryService(LiveQueries queries, Action<string> log) : INavigationService, IDisposable
+internal sealed class QueryService(LiveQueries queries, Action<string> log) : INavigationService, IDisposable,
+    IRouteValidationService,IIncrementalNavigationService,IRouteRepairService,IRouteEstimationService,INavigationQueryService
 {
+    public string Provider => "PFO";
+    public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions | NavigationCapabilities.Destruction |
+        NavigationCapabilities.Validation | NavigationCapabilities.Incremental | NavigationCapabilities.Repair |
+        NavigationCapabilities.Estimation | NavigationCapabilities.Queries | NavigationCapabilities.Passages;
+    internal bool HasSnapshot => queries.Ready;
+    private NavigationStatus Admission(NavigationRequest request,CancellationToken token)
+    {
+        long frame = Frame;
+        var status = Ready(frame,token);
+        return status == NavigationStatus.Success ? Check(request,frame,true) : status;
+    }
+
+    public async Task<NavigationValidation> ValidateRouteAsync(IDisposable route,int cursor,NavigationRequest r,CancellationToken token)
+    {
+        var status = Admission(r,token);
+        if (status != NavigationStatus.Success) return new(false,cursor,cursor-1,0,status.ToString(),null,Frame);
+        var result = LiveQueries.Validation(await queries.Call("ValidateRouteAsync",route,cursor,queries.Input(r),token).ConfigureAwait(false));
+        return Active ? result : new(false,cursor,cursor-1,0,"Round ended",null,Frame);
+    }
+
+    public async Task<NavigationRepair> RepairRouteAsync(IDisposable route,int cursor,NavigationRequest r,NavigationBudget budget,CancellationToken token)
+    {
+        var status = Admission(r,token);
+        if (status != NavigationStatus.Success) return new("Failed",new(status,round,Frame,0),0);
+        var result = queries.Repair(await queries.Call("RepairRouteAsync",route,cursor,queries.Input(r),queries.Options(budget),token).ConfigureAwait(false));
+        if (Active && !token.IsCancellationRequested) return result;
+        result.Result.Route?.Dispose();
+        return new("Failed",new(Ready(Frame,token),round,Frame,0),0);
+    }
+
+    private NavigationSearch CheckedSearch(object response,CancellationToken token)
+    {
+        var step = queries.Search(response);
+        if (Active && !token.IsCancellationRequested) return step;
+        step.Search?.Dispose();
+        step.Result.Route?.Dispose();
+        return new(new(Ready(Frame,token),round,Frame,0),null);
+    }
+
+    public async Task<NavigationSearch> BeginSearchAsync(NavigationRequest r,int slice,NavigationBudget budget,CancellationToken token)
+    {
+        var status = Admission(r,token);
+        if (status != NavigationStatus.Success) return new(new(status,round,Frame,0),null);
+        return CheckedSearch(await queries.Call("BeginSearchAsync",queries.Input(r),slice,queries.Options(budget),token).ConfigureAwait(false),token);
+    }
+
+    public async Task<NavigationSearch> ContinueSearchAsync(IDisposable handle,int slice,CancellationToken token)
+    {
+        if (!Active) return new(new(NavigationStatus.RoundEnded,round,Frame,0),null);
+        return CheckedSearch(await queries.Call("ContinueSearchAsync",handle,slice,token).ConfigureAwait(false),token);
+    }
+
+    public async Task<NavigationEstimate[]> EstimateRoutesAsync(IReadOnlyList<NavigationRequest> requests,NavigationBudget budget,CancellationToken token)
+    {
+        var input = requests.ToArray();
+        var output = new NavigationEstimate[input.Length];
+        var indices = new List<int>(input.Length);
+        NavigationEstimate Unknown(NavigationStatus status) => new(Reachability.Unknown,float.PositiveInfinity,
+            float.PositiveInfinity,0,default,null,true,0,status,round,0);
+        for (int i=0;i<input.Length;i++)
+        {
+            var status = Admission(input[i],token);
+            if (status == NavigationStatus.Success) indices.Add(i);
+            else output[i] = Unknown(status);
+        }
+        if (indices.Count == 0) return output;
+        var results = (Array)await queries.Call("EstimateRoutesAsync",queries.Inputs(indices.ConvertAll(i => input[i])),
+            queries.Options(budget),token).ConfigureAwait(false);
+        for (int i=0;i<indices.Count;i++)
+            output[indices[i]] = !Active || token.IsCancellationRequested ? Unknown(Ready(Frame,token)) :
+                LiveQueries.Estimate(results.GetValue(i)!);
+        return output;
+    }
+
+    public Task<NavigationResult[]> QueryBatchAsync(IReadOnlyList<NavigationRequest> requests,NavigationBudget budget,CancellationToken token)
+        => Submit(requests.ToArray(),null,token,budget);
+
     private readonly long opened = queries.Frame;
     private int disposed, costs, paths;
-    private IDisposable? registration;
     private readonly long round = queries.Round;
     public long RoundId => queries.Round;
     public long Frame => queries.Frame;
-    internal bool Active => Volatile.Read(ref disposed) == 0 && queries.Round == round;
-    internal void Register() => registration = NavigationServices.Register(this);
+    internal bool Active => Volatile.Read(ref disposed) == 0 && queries.Active && queries.Round == round;
+    internal void Register() => NavigationServices.SetDefault(this,null);
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        registration?.Dispose();
+        if (NavigationServices.Current == this) NavigationServices.SetDefault(null,null);
         long start = Stopwatch.GetTimestamp();
         queries.Dispose();
         log($"[AAF.Compat.PFO] round={round} disposeMs={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F3} " +
@@ -46,7 +123,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
 
     private NavigationStatus Check(NavigationRequest request, long frame, bool findPath)
     {
-        if (request.DeniedPassage.HasValue)
+        if (!request.ExcludedPassages.IsDefaultOrEmpty)
         {
             if (frame <= request.DeniedFrame) return NavigationStatus.NotReady;
             if (!queries.CanExclude) return NavigationStatus.Denied;
@@ -56,7 +133,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         return NavigationStatus.Success;
     }
 
-    private async Task<NavigationResult[]> Submit(NavigationRequest[] batch, bool findPath, CancellationToken token)
+    private async Task<NavigationResult[]> Submit(NavigationRequest[] batch, bool? findPath, CancellationToken token, NavigationBudget? budget = null)
     {
         long before = Frame;
         var ready = Ready(before, token);
@@ -65,7 +142,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         int count = 0;
         for (int i = 0; i < batch.Length; i++)
         {
-            var status = ready == NavigationStatus.Success ? Check(batch[i], before, findPath) : ready;
+            var status = ready == NavigationStatus.Success ? Check(batch[i], before, findPath ?? batch[i].Kind == NavigationQueryKind.FindPath) : ready;
             if (status == NavigationStatus.Success) batch[count++] = batch[i];
             else
             {
@@ -78,9 +155,9 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         }
         if (count == 0) return output ?? [];
         if (count < batch.Length) Array.Resize(ref batch, count);
-        if (findPath) Interlocked.Add(ref paths, count);
+        if (findPath != false) Interlocked.Add(ref paths, count);
         else Interlocked.Add(ref costs, count);
-        var pending = queries.Submit(batch, findPath, token);
+        var pending = queries.Submit(batch, findPath, token,budget);
         long after = Frame;
         var results = await pending.ConfigureAwait(false);
         output ??= results.Length == count ? results : new NavigationResult[count];
@@ -95,11 +172,14 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
             var request = batch[j];
             var r = results[j++];
             var status = Validate(r, before, after, token);
-            if (status == NavigationStatus.Unreachable && request.DeniedPassage.HasValue)
+            if (status == NavigationStatus.Unreachable && !request.ExcludedPassages.IsDefaultOrEmpty)
                 status = NavigationStatus.Denied;
-            if (status == NavigationStatus.Success && !Valid(r, request, findPath))
+            if (status == NavigationStatus.Success && (findPath != null || request.Kind == NavigationQueryKind.FindPath) &&
+                !Valid(r, request, findPath ?? true))
                 status = NavigationStatus.InternalError;
-            output[i] = status == NavigationStatus.Success ? r : new(status, round, r.SubmitFrame, r.SnapshotFrame);
+            if (status != NavigationStatus.Success) r.Route?.Dispose();
+            output[i] = status == NavigationStatus.Success ? r : new(status, round, r.SubmitFrame, r.SnapshotFrame)
+                { RequestId = request.RequestId, Expansions = r.Expansions };
         }
         return output;
     }
@@ -111,12 +191,12 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         if (!findPath) return !r.IsPartial;
         if (r.Nodes.IsDefaultOrEmpty) return false;
         if (r.DestructionTarget is { } target && (!request.Profile.CanInteract ||
-            !target.ValidFor(request.AllowedDestruction, request.DeniedPassage) || r.Nodes[^1].Position != p))
+            !target.ValidFor(request.AllowedDestruction, request.ExcludedPassages) || r.Nodes[^1].Position != p))
             return false;
         for (int i = 0; i < r.Nodes.Length; i++)
         {
             var n = r.Nodes[i];
-            if (n.Interaction is { } op && op.PassageId == request.DeniedPassage) return false;
+            if (n.Interaction is { } op && request.Excludes(op.PassageId)) return false;
             if (n.Action == RouteAction.BreakDoor && (i != r.Nodes.Length - 1 || n.Interaction != null)) return false;
         }
         return (r.Nodes[^1].Action == RouteAction.BreakDoor) ==

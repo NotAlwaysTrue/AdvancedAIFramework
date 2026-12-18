@@ -1,12 +1,14 @@
 # AdvancedAIFramework
 
+[2.0 migration and capability matrix](Doc/COMPAT.md)
+
 AdvancedAIFramework (AAF) runs C# agents in Barotrauma. Your mod supplies the policy. AAF schedules decisions, coordinates teams and drives human bots in single player or on the multiplayer server. Enabling AAF alone leaves existing AI in control.
 
 ## Start here
 
 1. [Build AAF and bind an agent](Doc/README.md) for Barotrauma 1.15.38.1 and .NET 8.
-2. [Generate a mod](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) with the matching `1.1.5` compiler references.
-3. Enable AAF above the mod. For mesh navigation, enable PathFinding Overhaul 1.1.11 above AAF. Otherwise AAF uses the game's WayPoint graph.
+2. [Generate a mod](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) with the matching `2.0.0-preview` compiler references.
+3. Enable AAF above the mod. For mesh navigation, enable PathFinding Overhaul 2.0.0 above AAF. Otherwise AAF uses the game's WayPoint graph.
 
 ## Developer guides
 
