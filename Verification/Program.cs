@@ -238,6 +238,7 @@ static class Program
             Thread.Sleep(2);
         }
         Check(group!.Metrics.Committed == 1 && members.All(m=>m.Active),"first plan");
+        Check(members.All(m => Math.Abs(m.Deadline - .41) < 1e-6), "shortened lifetime propagated");
         var plan = group.Context.ActivePlanId;
         members[0].Allowed = false;
         registry.Tick(.01f);
@@ -254,32 +255,224 @@ static class Program
         registry.End(AgentStopReason.RoundEnded);
     }
 
+    sealed class SlowCollection : IGroupObservationEnricher<int,int>
+    {
+        internal readonly TaskCompletionSource<ObservationResult<int>> First = new();
+        public ValueTask<ObservationResult<int>> EnrichAsync(GroupSnapshot<int,int> snapshot,
+            int budget, CancellationToken token) => new(First.Task);
+    }
+
+    static void NearExpiry(MissingMemberPolicy policy)
+    {
+        var registry=new AgentRegistry();
+        registry.Begin();
+        var master=new Master { Fault="late" };
+        var collection=new SlowCollection();
+        Check(registry.CreateGroup("Late",master,master,new() { MissingMemberPolicy=policy,
+            DecisionFrequency=10,ActionLifetime=TimeSpan.FromSeconds(.19) },out var group,out _,collection),"late group");
+        var member=new Member();
+        Check(group!.TryBind(new object(),member,out _,out _),"late bind");
+        for(int i=0;i<16;i++) registry.Tick(.01f);
+        Check(!member.Active && member.Executions==0,"no speculative grant");
+        collection.First.SetResult(new(ObservationStatus.Ready,1));
+        for(int i=0;i<3 && !master.Checked;i++)
+        {
+            Thread.Sleep(10);
+            registry.Tick(.01f);
+        }
+        Check(master.Checked && !member.Active && group.Metrics.Committed==0 && member.Executions==0,
+            "near-expiry first grant deferred");
+        for(int i=0;i<10 && !member.Active;i++)
+        {
+            Thread.Sleep(5);
+            registry.Tick(.01f);
+        }
+        Check(member.Active && group.Metrics.Committed==1 && member.Deadline>.3,"fresh plan takes station");
+        registry.End(AgentStopReason.RoundEnded);
+    }
+
+    static void FailedPlan(MissingMemberPolicy policy, string fault)
+    {
+        var registry = new AgentRegistry();
+        registry.Begin();
+        var master = new Master { Fault = fault };
+        Check(registry.CreateGroup("Fault", master, master, new() { MissingMemberPolicy = policy,
+            DecisionFrequency = 1, ActionLifetime = TimeSpan.FromSeconds(1) }, out var group, out _, null), "fault group");
+        var members = Enumerable.Range(0,4).Select(_ => new Member()).ToArray();
+        if (fault == "stage") members[1].Reject = true;
+        foreach (var member in members)
+            Check(group!.TryBind(new object(), member, out _, out _), "fault member");
+        for (int i=0; i<35 && !master.Checked; i++)
+        {
+            registry.Tick(.01f);
+            Thread.Sleep(2);
+        }
+        Check(master.Checked, "fault branch visited");
+        bool partial = fault == "stage" && policy == MissingMemberPolicy.Independent;
+        for (int i=0; i<members.Length; i++)
+        {
+            bool retained = partial && (i==0 || i==3);
+            Check(members[i].Active == retained, $"{policy} {fault} member {i}");
+            if (!retained) Check(members[i].Executions == 0, "no execution of rejected staging");
+        }
+        if (partial)
+        {
+            Check(master.Lost.Length==2, "failed member and shared partner revoked");
+            Check(members[0].Deadline==members[3].Deadline && members[0].Deadline < .42, "no deadline extension");
+        }
+        else Check(group!.Context.ActivePlanId==null, "no failed plan retained");
+        if (fault=="commit") Check(master.Released, "failed commit rolls back");
+        registry.End(AgentStopReason.RoundEnded);
+    }
+
+    sealed class Series(int id) : IAgent<int,int>, IPolicy<int,int>
+    {
+        public bool IsValid => true;
+        public int Observations, Last, Writes;
+        public int Observe() => id*1000 + ++Observations;
+        public void OnAttached(AgentContext context) { }
+        public void ApplyAction(int value) { Last=value; Writes++; }
+        public void OnActionInvalidated() { }
+        public void OnDetached(AgentStopReason reason) { }
+        public ValueTask<int> DecideAsync(int input,CancellationToken token) => ValueTask.FromResult(input);
+    }
+
+    sealed class Shared : IBatchPolicy<int,int>
+    {
+        public int Pairs;
+        public ValueTask<int> DecideAsync(int input,CancellationToken token) => throw new Exception("unbatched");
+        public ValueTask<IReadOnlyList<int>> DecideBatchAsync(IReadOnlyList<int> inputs,CancellationToken token)
+        {
+            if (inputs.Count==2) Pairs++;
+            return ValueTask.FromResult(inputs);
+        }
+    }
+
+    static void Inference(bool batched)
+    {
+        var registry = new AgentRegistry();
+        registry.Begin();
+        var shared = new Shared();
+        Series[] agents = [new(1),new(2)];
+        var handles = new List<IAgentHandle>();
+        foreach (var agent in agents)
+        {
+            Check(registry.Bind<int,int>("Series", new object(), agent, batched ? shared : agent,
+                new(), out var binding, out _, null), "series bind");
+            handles.Add(binding!);
+        }
+        for (int i=1;i<=12;i++)
+        {
+            registry.Tick(.1f);
+            for (int j=0;j<100 && agents.Any(a=>a.Writes<i);j++)
+            {
+                Thread.Sleep(1);
+                registry.Tick(.0001f);
+            }
+            for (int j=0;j<2;j++)
+            {
+                Check(agents[j].Writes==i && agents[j].Last==(j+1)*1000+i,"fresh payload");
+                Check(handles[j].Context.DecisionId==i, "fresh sequence");
+            }
+        }
+        Check(shared.Pairs==(batched?12:0), "batch membership");
+        registry.End(AgentStopReason.RoundEnded);
+    }
+
+    static void Control()
+    {
+        var stop = new Intent(1, Motion.Stop, default);
+        var token = new CharacterRef(new(1, 1, 1), 4, 8);
+        var request = new CombatRequest(7, CombatAction.EngageOnce, token, 4);
+        var command = new ControlIntent(stop, 2, Source: CombatSource.Policy, Request: request);
+        Check(command.ValidFor(2, false, null), "policy");
+        Check(!command.ValidFor(3, false, null), "old epoch");
+        Check(!command.ValidFor(2, true, null), "return lock");
+        Check(!(command with { Source = CombatSource.Vanilla }).ValidFor(2, false, null), "source conflict");
+        Check(!(command with { Request = null }).ValidFor(2, false, null), "missing request");
+        Check(!(command with { ReturnCondition = new(1, 1) }).ValidFor(2, false, null), "misplaced condition");
+        foreach (double value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            Check(!(command with { Request = request with { ExpiresAt = value } }).ValidFor(2, false, null), "invalid time");
+        var release = new ControlIntent(stop, 2, ControlOrder.Return);
+        Check(release.ValidFor(2, false, null) && release.ValidFor(2, true, null), "empty return");
+        Check(!release.ValidFor(2, false, "station"), "lease on return");
+        Check(!(release with { Movement = stop with { Sequence = 5 } }).ValidFor(2, false, null), "payload");
+        var retake = new ControlIntent(stop, 3, ControlOrder.Retake);
+        Check(!retake.ValidFor(3, false, null) && retake.ValidFor(3, true, null), "explicit retake");
+        var ledger = new CombatLedger();
+        ledger.Submit(request, 3);
+        ledger.Submit(request, 5);
+        Check(ledger.Deadline == 3 && ledger.Begin(1, 1), "first deadline and attempt");
+        Check(!ledger.Begin(2, 2), "once even if unconfirmed");
+        ledger.End();
+        ledger.Submit(request, 6);
+        Check(!ledger.Active && ledger.Accepts(request), "duplicate acknowledgement");
+        Check(!ledger.Accepts(request with { Sequence = 6 }), "old number");
+        Check(!ledger.Accepts(request with { Target = token with { Revision = 9 } }), "same id new entity");
+        var continuous = request with { Sequence = 8, Action = CombatAction.Engage };
+        ledger.Submit(continuous, 8);
+        Check(ledger.Deadline == 4 && ledger.Begin(2, 1), "request cutoff");
+        ledger.Confirm();
+        ledger.Submit(continuous, 2);
+        Check(ledger.Executed == 2 && !ledger.Begin(2, 1.5) && !ledger.Begin(3, 2), "step and shortened cutoff");
+        Check(!CharacterAgent.OccupiedReach(default, new(42, 0), new(-90, 0), 60), "distant rear bystander");
+        Check(CharacterAgent.OccupiedReach(default, new(42, 0), new(-55, 0), 60), "near rear bystander");
+        Check(CharacterAgent.OccupiedReach(default, new(42, 0), new(-35, 80), 60), "side swing clearance");
+        Check(CharacterAgent.OccupiedReach(default, new(0, 0), new(-90, 0), 60), "overlap has no safe rear arc");
+        Check(CharacterAgent.OccupiedReach(default, new(10, 0), new(40, 0), 60), "crossing character");
+        Check(!CharacterAgent.OccupiedReach(default, new(10, 0), new(216, 0), 60), "separated targets");
+        Check(CharacterAgent.CombatWindow(stop, NavigationState.Holding, false), "holding");
+        Check(!CharacterAgent.CombatWindow(stop, NavigationState.Queued, false), "passage");
+        Check(!CharacterAgent.CombatWindow(stop with { Crouch = true }, NavigationState.Following, false), "beam");
+        Check(!CharacterAgent.CombatWindow(stop, NavigationState.Holding, true), "busy");
+        Check(!CharacterAgent.CombatWindow(stop with { Motion = Motion.Swim }, NavigationState.Following, false), "swim");
+    }
+
     static void Main()
     {
+        Control();
         History();
         Faults();
         Services();
         Queues();
+        NearExpiry(MissingMemberPolicy.RequireAll);
+        NearExpiry(MissingMemberPolicy.Independent);
+        Inference(false);
+        Inference(true);
         Groups(MissingMemberPolicy.Independent);
         Groups(MissingMemberPolicy.RequireAll);
+        foreach (var policy in new[]{MissingMemberPolicy.RequireAll, MissingMemberPolicy.Independent})
+            foreach (string fault in new[]{"reject", "commit", "stage"}) FailedPlan(policy, fault);
         Console.WriteLine($"PASS {checks} checks: events, passage occupancy, group dependencies and authority");
     }
 
-    sealed class Member : IAgent<int,int>, ISimulationAgent, IGroupActionValidator<int>
+    sealed class Member : IAgent<int,int>, ISimulationAgent, IGroupActionValidator<int>, IStagedAction<int>
     {
-        public bool Active, Allowed = true;
+        public bool Active, Allowed = true, Reject;
+        public int Executions;
+        public double Deadline;
+        public bool Stage(GroupAction<int> assignment, double expires)
+        {
+            if (Reject) return false;
+            Deadline = expires;
+            Active = true;
+            return true;
+        }
+        public bool StillAuthorized(GroupAction<int> assignment) => Allowed;
         public bool CanExecute(GroupAction<int> action) => Allowed;
         public bool IsValid => true;
         public int Observe() => 1;
         public void OnAttached(AgentContext context) { }
         public void ApplyAction(int action) => Active = true;
         public void OnActionInvalidated() => Active = false;
-        public void OnSimulationStep(float dt) { }
+        public void OnSimulationStep(float dt) { Executions++; }
         public void OnDetached(AgentStopReason reason) => Active = false;
     }
 
     sealed class Master : IGroupAgent<int,int,int>, IGroupPolicy<int,int,int>, ILocalGroupRecovery
     {
+        public string? Fault;
+        public bool Checked, Released;
         public ImmutableArray<GroupMemberKey> Lost = [];
         public void OnActionsRevoked(long decision,ImmutableArray<GroupMemberKey> affected,GroupInvalidation reason)
             => Lost = affected;
@@ -287,17 +480,25 @@ static class Program
         public long ResourceVersion => 1;
         public void OnAttached(GroupContext context) { }
         public int Observe() => 1;
-        public void OnPlanCommitted(GroupPlan<int> plan) { }
-        public bool ValidatePlan(GroupSnapshot<int,int> snapshot,GroupPlan<int> plan) => true;
-        public void OnPlanInvalidated(long id,GroupInvalidation reason) { }
+        public void OnPlanCommitted(GroupPlan<int> plan)
+        {
+            if (Fault=="commit") throw new InvalidOperationException("Injected commit failure");
+        }
+        public bool ValidatePlan(GroupSnapshot<int,int> snapshot,GroupPlan<int> plan)
+        {
+            Checked = true;
+            return Fault != "reject";
+        }
+        public void OnPlanInvalidated(long id,GroupInvalidation reason) => Released = true;
         public void OnDetached(AgentStopReason reason) { }
         public ValueTask<GroupPlan<int>> DecideGroupAsync(GroupSnapshot<int,int> input,CancellationToken token)
         {
             var m = input.Members;
+            if (Fault=="late") return ValueTask.FromResult(new GroupPlan<int>(input.Frame,[new(m[0].Key,1,"desk")]));
             return ValueTask.FromResult(new GroupPlan<int>(input.Frame,[
                 new(m[0].Key,1),
                 new(m[1].Key,1) { DependsOn=[m[0].Key], SharedResource="pair" },
-                new(m[2].Key,1) { SharedResource="pair" },new(m[3].Key,1)]));
+                new(m[2].Key,1) { SharedResource="pair" },new(m[3].Key,1)]) { ExpiresAt = input.Frame.SimulationTime + .4 });
         }
     }
 }

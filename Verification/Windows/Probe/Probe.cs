@@ -8,7 +8,7 @@ using HarmonyLib;
 using Microsoft.Xna.Framework;
 [assembly: System.Runtime.CompilerServices.IgnoresAccessChecksTo("Barotrauma")]
 
-public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObservationEnricher<Snapshot>, ITaskProgressReader
+public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIntent>, IObservationEnricher<ControlSnapshot>, ITaskProgressReader
 {
     Item device,cutter,tank,screwdriver;
     Door barrier;
@@ -57,6 +57,8 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
     int stage, second=-1;
     float time;
     string mode;
+    TrialSequence control;
+    bool ControlledTrial => TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");
     static void Act(AIObjectiveCombat __instance)
@@ -89,6 +91,11 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
     public void OnContentLoaded()
     {
         mode=File.ReadAllText("mode.txt").Trim();
+#if !QUALIFICATION
+        if(mode=="dock")
+            patch.Patch(AccessTools.Method(typeof(SubEditorScreen),"TestSubmarine"),
+                postfix:new HarmonyMethod(typeof(TerrainTrial),nameof(TerrainTrial.PrepareVessel)){priority=Priority.First});
+#endif
         Log("START "+mode);
         if(mode is "timeout" or "slices" or "reservation" or "cutreset" or "revoke" or "transfer" or "pending" or "fault")
         {
@@ -112,10 +119,25 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
     }
     void Tick(float dt)
     {
-        time+=dt; if(stage>=3) Cruise();
+        // An editor clock warning can open the console and stop the offline simulation.
+        // Preserve the message before closing it in the isolated automated fixture.
+        if (DebugConsole.IsOpen || DebugConsole.Paused)
+        {
+            Log($"UNPAUSE console={DebugConsole.IsOpen} paused={DebugConsole.Paused} last={DebugConsole.Messages.LastOrDefault().Text}");
+            DebugConsole.IsOpen = DebugConsole.Paused = false;
+        }
+        if(stage>=2 && GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
+        time+=dt; if(stage>=3 && !ControlledTrial) Cruise();
         if(stage<0)return;
         try
         {
+            if(control!=null)
+            {
+                if(GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
+                if(control.Tick()) stage=-1;
+                else if(time>190) throw new Exception("Simulation stalled");
+                return;
+            }
             if(stage==0 && Screen.Selected==GameMain.MainMenuScreen && time>1)
             {
                 stage++;time=0;
@@ -134,12 +156,33 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
                 stage++;time=0;
 
                 sub=Submarine.MainSub;
-                if(mode is "still" or "staticnav" or "repair" or "cut")sub.PhysicsBody.BodyType=FarseerPhysics.BodyType.Static;
+                if(ControlledTrial || mode is "still" or "staticnav" or "repair" or "cut")sub.PhysicsBody.BodyType=FarseerPhysics.BodyType.Static;
                 else if(mode!="rise")Submarine.LockY=true;
                 hull=Hull.HullList.First(h=>h.Submarine==sub&&h.RoomName.StartsWith("B "));
                 origin=Origin;
-                Cruise();
+                if(!ControlledTrial) Cruise();
                 var crew=Character.CharacterList.OfType<AICharacter>().Where(c=>c.IsOnPlayerTeam && c!=Character.Controlled && c.AIController is HumanAIController).OrderByDescending(c=>c.IsSecurity).ToArray();
+                if(ControlledTrial)
+                {
+                    if (mode is ("station" or "suite") && Character.Controlled is { } observer)
+                    {
+                        var spawn=observer.WorldPosition-origin;
+                        observer.AnimController.TargetMovement=Vector2.Zero;
+                        observer.AnimController.Collider.ResetDynamics();
+                        observer.TeleportTo(origin+new Vector2(-400,110));
+                        Log($"OBSERVER id={observer.ID} spawn={spawn} pos={observer.WorldPosition-origin}");
+                    }
+                    if (crew.Length == 2 && mode is ("melee" or "directed" or "swap" or "crossing"))
+                    {
+                        var bot = Character.Create(crew[0].SpeciesName,origin+new Vector2(-150,110),
+                            "third-bot",createNetworkEvent:false,spawnInitialItems:false);
+                        crew = [..crew,(AICharacter)bot];
+                        Log($"THIRD actor={bot.ID}");
+                    }
+                    control = new(mode, Log);
+                    control.Start(crew, origin);
+                    return;
+                }
                 actor=crew[0];enemy=crew[1];
                 if(mode=="engage") actor.ForceOffensiveCombatBehavior=true;
                 enemy.AIController.Enabled=false;
@@ -274,7 +317,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
                             withholding=false;
                             Log($"AVAILABLE elapsed={age:F3} searches={live} held={held} cuts={cuts-priorCuts} pos={Local}");
                         }
-                        if(!resumed && (NavigationServices.Current!=null || p.QueryStatus==NavigationStatus.RecoveryTimeout)){
+                        if(stopped && !resumed && (NavigationServices.Current!=null || p.QueryStatus==NavigationStatus.RecoveryTimeout)){
                             resumed=true;
                             if(p.QueryStatus==NavigationStatus.RecoveryTimeout)terminalCommands=agent.Commands;
                             Log($"OUTCOME elapsed={age:F3} reason={NavigationServices.SelectionReason} pos={Local} request={p.Request} state={p.State} status={p.QueryStatus} generation={p.Generation}");
@@ -355,7 +398,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
         {
             enemy.TeleportTo(actor.WorldPosition+new Vector2(42,0));
             var cached=actor.CanSeeTarget(enemy);
-            var visible=agent.Observe().Perception.Targets.Single(s=>s.Target==enemy.ID && s.Visible);
+            var visible=agent.Observe().Movement.Perception.Targets.Single(s=>s.Target==enemy.ID && s.Visible);
             var savedActions=agent.Receipts.Read();
             var savedCombat=agent.CombatEvents.Read();
             Snapshot? baseline=null;
@@ -367,7 +410,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
                 ISpatialEntity eye=anim.SimplePhysicsEnabled?actor:anim.GetLimb(LimbType.Head)??anim.GetLimb(LimbType.Torso)??anim.MainLimb;
                 if(ISpatialEntity.IsCharacterVisible(enemy,eye))continue;
                 Log($"OCCLUDED point={offset} initial={cached} cached={actor.CanSeeTarget(enemy)}");
-                var sample=agent.Observe();
+                var sample=agent.Observe().Movement;
                 var actual=agent.ObservePrivileged().Single(s=>s.Id==enemy.ID).Position;
                 if(actual!=enemy.WorldPosition || !sample.Perception.Targets.Contains(visible with {Visible=false}))
                     throw new Exception("invalid observation precondition");
@@ -405,12 +448,17 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>, IObserv
         self=this;
         if(mode is not ("rise" or "still" or "staticnav" or "repair" or "cut")) sub.Velocity=new Vector2(mode=="slow"?.25f:1f,0);
     }
-    public ValueTask<ObservationResult<Snapshot>> EnrichAsync(Snapshot s,CancellationToken token) =>
-        ValueTask.FromResult(new ObservationResult<Snapshot>(ObservationStatus.Ready,s with{Position=s.Position-Origin}));
-    public ValueTask<Intent> DecideAsync(Snapshot s,CancellationToken token) =>
-        ValueTask.FromResult(mode switch{
+    public ValueTask<ObservationResult<ControlSnapshot>> EnrichAsync(ControlSnapshot s,CancellationToken token) =>
+        ValueTask.FromResult(new ObservationResult<ControlSnapshot>(ObservationStatus.Ready,s with{Movement=s.Movement with{Position=s.Movement.Position-Origin}}));
+    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot input,CancellationToken token)
+    {
+        var s = input.Movement;
+        var movement = mode switch{
            "hold" or "still" or "engage" => new Intent(s.Version,Motion.Stop,default),
            "local" => new Intent(s.Version,s.Position.X<176?Motion.Walk:Motion.Stop,Vector2.UnitX),
            _ => new Intent(s.Version, Motion.Navigate, default){Goal=new NavigationGoal(s.Goal,s.Version){SearchSlice=fault=="slices" && !resumed ? 1 : 0, AllowedDestruction=authorized?NavigationDestruction.Door:0}}
-        });
+        };
+        return ValueTask.FromResult(new ControlIntent(movement, input.Epoch,
+            Source: mode is "repair" or "cut" or "fault" ? CombatSource.Off : CombatSource.Vanilla));
+    }
 }

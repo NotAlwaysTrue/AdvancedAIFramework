@@ -1,7 +1,30 @@
+using Barotrauma.Items.Components;
+
 namespace AdvancedAIFramework.Navigation;
 
 public sealed partial class CharacterAgent
 {
+    // The temporary hull between locked ports may be outside the baked mesh.
+    // Repair from the adjacent threshold only after its own door has cleared.
+    private NavigationRequest DockRepairStart(NavigationRequest input)
+    {
+        int i = Progress.Node;
+        if (NavigationServices.Current is not Compat.Pfo.QueryService ||
+            i <= 0 || i >= route.Length || route[i].Node.Action != RouteAction.Dock ||
+            route[i].Point.Vessel == null || actor.Submarine == null ||
+            route[i - 1].Node.Action != RouteAction.Door ||
+            route[i - 1].Node.Interaction is not { } op || !SameItem(op.PassageId) ||
+            actor.AnimController.InWater || !actor.AnimController.OnGround ||
+            !CanApproach(route[i]) || route[i].Point.Delta(actor).LengthSquared() > 32 * 32)
+            return input;
+        var item = TrackedItem(op.PassageId);
+        if (item.Submarine != route[i].Point.Vessel ||
+            item.GetComponent<Door>() is not { IsFullyOpen: true, Impassable: false,
+                LinkedGap: { Removed: false, IsDisabled: false, Open: > 0.95f } })
+            return input;
+        return input with { Start = route[i].Point.World };
+    }
+
     private bool CheckRoute()
     {
         var service = NavigationServices.Current;
@@ -24,7 +47,7 @@ public sealed partial class CharacterAgent
                 return false;
             }
             // A prefix may have advanced while the repair was running. Never steer back to the submission point.
-            if (bound[0].Point.Delta(actor).LengthSquared() > 32*32)
+            if (bound[0].Point.Delta(actor).LengthSquared() > 32 * 32)
             {
                 repaired.Route?.Dispose();
                 Replan("Repair start passed",cleared:true);
@@ -55,7 +78,7 @@ public sealed partial class CharacterAgent
                     Progress.DestructionTarget != null)
                 { Replan(result.Reason ?? "Route invalid"); return false; }
                 Progress = Progress with { Request = Progress.Request+1, Reason = result.Reason };
-                query = new(provider,Key,input with { RequestId = Progress.Request },repair:routeHandle,cursor:Progress.Node);
+                query = new(provider,Key,DockRepairStart(input) with { RequestId = Progress.Request },repair:routeHandle,cursor:Progress.Node);
                 return Progress.Node <= safeThrough;
             }
         }

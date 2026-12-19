@@ -7,7 +7,8 @@ using System.Collections.Immutable;
 namespace AdvancedAIFramework.Navigation;
 
 /// <summary>Simulation-thread controller. ApplyAction stages the plan until every member has accepted it.</summary>
-public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulationAgent, IGroupActionValidator<Intent>
+public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlIntent>, ISimulationAgent,
+    IGroupActionValidator<ControlIntent>, Runtime.IStagedAction<ControlIntent>, IEpisodeAgent
 {
     private static readonly Dictionary<AIController, CharacterAgent> Active = new(ReferenceEqualityComparer.Instance);
     private static long nextGeneration;
@@ -21,7 +22,6 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     private Vector2 goal;
     private Item? target;
     private ImmutableArray<BoundNode> preset = [];
-    private Intent? pending;
     private Intent task, intent;
     private bool ready, disabled, fault;
     private string feedback = "waiting";
@@ -136,12 +136,12 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
         context = value;
         RefreshScope();
         observedDecision = -1;
-        if (!AgentRuntime.IsRunning || !Owns || controller is not (HumanAIController or EnemyAIController))
+        if (!ControlAvailable || !AgentRuntime.IsRunning || !Owns || controller is not (HumanAIController or EnemyAIController))
             throw new InvalidOperationException("Requires a live local AI controller.");
         Active.Add(controller, this);
     }
 
-    public Snapshot Observe()
+    private Snapshot ObserveMovement()
     {
         RefreshScope();
         var currentGoal = configured is { Valid: true } point ? point.World : goal;
@@ -162,9 +162,8 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     private static bool Navigating(Motion motion) =>
         motion is Motion.Navigate or Motion.FollowRoute or Motion.FollowPath;
 
-    public bool CanExecute(GroupAction<Intent> assignment)
+    private bool ValidMovement(Intent action, string? resource)
     {
-        var action = assignment.Action;
         if (!Owns || fault || action.Version != version || Active.GetValueOrDefault(controller) != this ||
             !float.IsFinite(action.Direction.LengthSquared()) || !Enum.IsDefined(action.Motion) ||
             !Enum.IsDefined(action.Interaction) || action.Target is { } id && !LiveItem(id)) return false;
@@ -180,30 +179,15 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             if (action.Goal is { } goal && (goal.AllowedDestruction & ~NavigationDestruction.All) != 0) return false;
             if (Progress.State == NavigationState.Failed && Canonical(action) == task) return false;
         }
-        return Able || (assignment.ExclusiveResource == null && action.Motion == Motion.Stop &&
+        return Able || (resource == null && action.Motion == Motion.Stop &&
             action.Interaction == Interaction.None && !action.Crouch);
-    }
-
-    public void ApplyAction(Intent action)
-    {
-        if (!CanExecute(new(default, action)))
-        {
-            pending = null;
-            if (context.GroupId.HasValue) throw new InvalidOperationException("Member changed during plan publication.");
-            return;
-        }
-        if (action.Direction.LengthSquared() > 1) action = action with { Direction = Vector2.Normalize(action.Direction) };
-        pending = Canonical(action);
     }
 
     public void OnSimulationStep(float dt)
     {
         ready = false;
-        if (pending is not { } next || !Owns || !Able || !CanExecute(new(default, next)))
-        {
-            OnActionInvalidated();
-            return;
-        }
+        ReleaseCombatInputs();
+        if (!PrepareControl(out var next)) return;
         if (generation != 0 && next.Motion == Motion.Navigate && task.Motion == next.Motion &&
             next.Goal is { } moving && task.Goal is { } old && old != moving &&
             (old with { Position = moving.Position }) == moving && task.Version == next.Version &&
@@ -230,6 +214,7 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             next.AllowReplan != task.AllowReplan)
         {
             RevokeControl();
+            if (!Staged || !Able) return;
             task = next;
             generation = Interlocked.Increment(ref nextGeneration);
             lastSequence = -1;
@@ -241,15 +226,25 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
             {
                 Report(ActionKind.Navigation,task.Sequence,ActionStage.Requested,task.Goal?.ItemId);
                 StartNavigation(task,preset);
+                if (!Staged || !Able || generation == 0) return;
             }
         }
         task = next;
         Progress = Progress with { PlanId = context.ActivePlanId };
+        PrepareSource();
         if (YieldCombat()) return;
+        // A handed-back human can start climbing while native AI owns it. Resolve
+        // the exact item before planning, but transfer selection only on Claim.
+        if (Navigating(task.Motion) && actor.IsClimbing && actor.SelectedSecondaryItem is { Removed: false } ladder &&
+            Writes.TryGetValue(controller, out var stamp) && stamp.Previous && stamp.NativeLadder == ladder &&
+            !tracked.ContainsKey(ladder.ID) && ReferenceEquals(Entity.FindEntityByID(ladder.ID), ladder))
+            TrackItem(ladder);
         intent = Navigating(task.Motion) ? StepNavigation(dt) : task;
+        if (!Staged || !Able || generation == 0) return;
         ReportProgress();
         node = Progress.Node;
-        if (Progress.State == NavigationState.Failed) { RevokeControl(); return; }
+        if (Progress.State == NavigationState.Failed) { OnActionInvalidated(); return; }
+        if (!Staged || !Able) return;
         preparedStep = context.SimulationStep;
         ready = true;
     }
@@ -282,12 +277,18 @@ public sealed partial class CharacterAgent : IAgent<Snapshot, Intent>, ISimulati
     public void OnActionInvalidated()
     {
         pending = null;
+        StopSource(CombatReason.Cancelled);
+        if (!returned) owner = ControlOwner.Unclaimed;
         RevokeControl();
     }
 
     public void OnDetached(AgentStopReason reason)
     {
         try { OnActionInvalidated(); }
-        finally { if (controller != null && Active.GetValueOrDefault(controller) == this) Active.Remove(controller); }
+        finally
+        {
+            if (controller != null && Active.GetValueOrDefault(controller) == this) Active.Remove(controller);
+            ResetControl();
+        }
     }
 }

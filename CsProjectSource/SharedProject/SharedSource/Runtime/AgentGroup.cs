@@ -230,7 +230,7 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
                 member.Refresh();
                 if (activeActions == null || member.State != AgentState.Running ||
                     !activeActions.TryGetValue(member.Key,out var action) ||
-                    member.Agent is not IGroupActionValidator<A> || member.CanExecute(action)) continue;
+                    member.Agent is not IGroupActionValidator<A> || member.CanExecute(action, published: true)) continue;
                 Cancel($"Action invalidated by member #{member.Id}");
                 if (!RevokeAffected(member.Id,GroupInvalidation.ExecutionFailed)) Revoke(GroupInvalidation.ExecutionFailed);
                 next = 0;

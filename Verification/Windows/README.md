@@ -1,6 +1,6 @@
 # Isolated Windows trials
 
-These sources are test-only. They expect a Windows Barotrauma installation with the game DLLs, both built mods and AAF-PFO-NavLab in LocalMods. Do not install the trial plugins in a player profile. Stage a fresh directory under the AAF checkout. The copied scripts edit the copied game configuration, save location and assembly approvals, start hidden processes, then stop only the test instances. Review the local plugin files before running. Network.ps1 requires free UDP ports 38258 and 38259, creates a private password and checks the test server loopback binding before connecting.
+These sources are test-only. They expect a Windows Barotrauma installation with the game DLLs, both built mods and AAF-PFO-NavLab in LocalMods. Do not install the trial plugins in a player profile. Stage a fresh directory under the AAF checkout. The copied scripts edit the copied game configuration, save location and assembly approvals, start hidden processes, then stop only the test instances. Review the local plugin files before running. Network.ps1 uses the specified -Port and its successor (default 38258 and 38259), creates a private password and checks the test server loopback binding before connecting.
 
 ~~~powershell
 $trial = '.local/JointTrial'
@@ -19,8 +19,88 @@ foreach ($mode in 'nav','staticnav','repair','cut','yield','fault','pending','sl
 & "$trial/Network.ps1"
 ~~~
 
+## Character control preview
+
+Copy the complete Windows folder including ControlTrial.cs. Run the following from the same checkout after building the isolated plugins. The editor uses the first available non-player crew and the private server requests three bots. Swap requires three bots. For two-target comparisons keep the route fixed and exchange both the assigned target order and their initial positions.
+
+~~~powershell
+foreach ($mode in 'pure','control','directed','swap','crossing','once','parallel','yield','mixed') {
+    & "$trial/Compat.ps1" -Mode $mode
+    & "$trial/Compat.ps1" -Mode $mode -Pfo
+}
+foreach ($mode in 'pure','control','directed','swap','crossing','once','parallel','yield','mixed') {
+    & "$trial/Network.ps1" -Mode $mode -WayPoint
+    & "$trial/Network.ps1" -Mode $mode
+}
+~~~
+
+For repeated runs, use suite (pure, control, preset, yield, yieldlock, parallel), melee
+(crossing, once, directed, swap, mixed) and boundary (expire, cancel, identity, stun, rebind).
+The editor creates a third NPC for melee, directed, crossing and swap if only two bots are available. Each case starts a fresh binding.
+A batch still shares the world, equipment and physics. Repeat an ambiguous case in a fresh process.
+CASE starts a segment, END closes an intermediate segment and DONE closes the process.
+Use native for an unbound autonomous control. This still loads the framework.
+Use a separate copy per concurrent process and select a distinct pair of ports.
+The scripts propagate the selected loopback port to the client.
+
+Use the standard build for these additional modes before compiling the qualification probes.
+
+~~~powershell
+foreach ($mode in 'terrain','handoff','station') {
+    & "$trial/Compat.ps1" -Mode $mode
+    & "$trial/Compat.ps1" -Mode $mode -Pfo
+    & "$trial/Network.ps1" -Mode $mode -WayPoint
+    & "$trial/Network.ps1" -Mode $mode
+}
+& "$trial/Compat.ps1" -Mode session -Pfo
+& "$trial/Network.ps1" -Mode session
+~~~
+
+- Terrain covers an operated door, ladder, low beam, drop, swim, occupied passage and moving vessel. Check every RESULT for 60 stable steps within 12 display units, unique writes and deferred combat during conflicting movement. Require Queued with the PFO passage service. The WayPoint fixture checks arrival through the same corridor without reservation support.
+- For dock, create a separate NavLab staging copy. Run `python Verification/Windows/DockFixture.py <original.sub> <new.sub>` and use the output as `AAF-PFO-NavLab.sub` in that copy only. Run dock on both sides with both providers. The probe creates the other boat before mesh capture. Require two connected boats, door operation, arrival on the destination vessel and no exterior swim detour. Keep the original map for other tests.
+- Handoff forces a native ladder selection inside a real AI update. Check explicit retake, ascent, release and arrival. The next case changes allegiance after actual damage, places the second hostile ahead of the actor, keeping a ranged encounter at range, then requires damage on that target and 60 quiet steps after both become friendly. On the isolated server the observer starts at x = −400, clear of the line of fire. Verify the OBSERVER and CHANGE lines, then check both health drops on the client. This tests a visible replacement, with no guarantee of detection behind the actor.
+- Station exercises Stop, a delayed query, Holding, arrival without holding and replanning with each source. Stop spare bots and place them outside the lane before setup. In the editor and on the isolated server the observer starts at x = −400, outside the swing area. Check the OBSERVER record. For Replanning the probe displaces a bot 140 units after real arrival. Only after the agent enters Replanning does the fixture delay the retry for 3.5 seconds using the existing backoff fields. Check DISPLACED and RETRY, a shot and hit in Replanning, then renewed arrival and 60 stable steps. The delay creates a measurable window for the test. It does not establish the duration of an ordinary replan. The test briefly postpones reading a real route result while the provider remains registered. Require a shot while stopped, subsequent damage within 30 steps, then stable position or route completion. For Policy cases STATIONKIT records whether a native update stowed the knife. The setup restores the same item on tick 124 if needed and keeps its actual cooldown. For VanillaWaiting the bot acquires the threat at rest on tick 136 and requests navigation at tick 180. Check WAITCONTACT for full health. The shot and damage must both occur during Waiting, before the ordinary query timeout. Count walking attacks separately.
+- Session requires PFO. The test uses a real cutter and an oxygen tank. It resets the query pool during cutting, briefly withholds snapshots, checks recovery and arrival, then withholds them past the deadline on a fresh order. Require no WayPoint fallback and no additional commands for 90 steps after terminal failure.
+
+The melee batch waits 120 steps with AI disabled during equipment setup. After binding, the bot holds Stop with combat Off for two seconds. The fixture checks whether the initial native update stowed its knife and equips the same item again during setup if necessary. WALKREADY verifies the held item and zero cooldown. Use the continuous floor 256 units above room B, centered between the ladder shafts. A route over the hatch in B can require crouching, which correctly defers a walking attack. Observe eight seconds for crossing and once, ten for directed, swap and mixed so the bot can return after a native sprint. Attack deadlines stay fixed. The policy supplies every directed attack request. Count all distinct route requests in the first ownership epoch. Require one query before Return, then verify a new generation on Retake. Check NoWeapon and actual HP deltas in each run. A DONE line alone only indicates termination.
+
+The optional qualification build needs a matching sibling AdvancedAIFramework.Templates checkout.
+Build it in a separate staged directory or rebuild with Qualification=false before the standard cases.
+The qualification plugin uses temporary test-only patches to inject faults. Use it only in an isolated test session.
+
+~~~powershell
+foreach ($name in 'Probe','Network') {
+    dotnet build "$trial/$name" -c Release -p:Qualification=true -p:BuildTarget=Client
+    if ($LASTEXITCODE) { throw $name }
+}
+dotnet build "$trial/Network" -c Release -p:Qualification=true -p:BuildTarget=Server
+if ($LASTEXITCODE) { throw 'Qualification server' }
+& "$trial/Compat.ps1" -Mode qualify
+& "$trial/Compat.ps1" -Mode qualify -Pfo
+& "$trial/Compat.ps1" -Mode lifecycle
+& "$trial/Compat.ps1" -Mode lifecycle -Pfo
+& "$trial/Network.ps1" -Mode qualify -WayPoint
+& "$trial/Network.ps1" -Mode qualify
+& "$trial/Compat.ps1" -Mode safety
+& "$trial/Compat.ps1" -Mode safety -Pfo
+& "$trial/Network.ps1" -Mode safety -WayPoint
+& "$trial/Network.ps1" -Mode safety
+~~~
+
+Safety checks content reload, revoked authority, unsupported controllers, plugin disposal, failed core patch installation, clean reinstallation and player takeover. Inspect all seven PROOF records, the player's assignment and the write counts on either side of takeover. These tests deliberately modify the isolated process for fault injection. Never load the qualification plugin in a real game.
+
+Require nine successful CHECK lines per qualification run, both invalid dispatch counts rejected,
+and the original owner back at the station after each transfer. Trace client position and climbing
+when a lease is reacquired without arrival. The offline lifecycle fixture replaces an NPC with a
+new one under the same numeric ID and temporarily places the test bot under player control.
+Verify rejection of the stale request, one route query, and no new movement commands during takeover.
+
+Run each applicable case at least three times for acceptance. Save failed starts. Inspect the server and observer logs for disconnects, missing entities and authority. Require an execution on a moving AAF step, subsequent displacement, the intended target's health change within 30 simulation steps and eventual arrival. For crossing expect OccupiedReach with no swing and unchanged health on both targets. For Once count distinct attempt steps. For mixed verify the Vanilla, Policy, Off and Vanilla sequence. Check that Return keeps the original progress, the stale action fails, pause preserves the lock, and Retake creates a fresh generation. A repeated Return must leave the control count at two including Retake. A temporary yield must resume after the threat is removed.
+
 For legacy trials first build WindowsClient from each exact PFO revision in .local/Joint2/Legacy/<revision>/PathFindingOverhaul. Use -Mode nav -Pfo -Legacy with df456fe, ab8665f and 942fd8f in the fresh trial before staging any 2.0 PFO files. Do not stage duplicate packages with the same identifier. Keep logs for unsuccessful starts too.
 
 Check the selected provider, actual route, door restrictions, legacy counters, receipt count and item condition in the timestamped logs. A DONE line means the probe finished. It does not guarantee success. Match the server and client records by UTC, round and actor ID. Authority must stay off on the network client. End-of-round counters must return to zero. A released bot may resume vanilla movement. The server reports the current vanilla objective during the pause. Check that client debug expiration falls between revocation and restoration. The staticnav probe compares the full ordinary observation and events for two hidden positions in the same simulation step, then compares the privileged coordinates.
 
 The network fixture simulates entitlement changes at the private server's debug subscription check only. The client still uses the live subscription protocol. The server records actual passage entry from CharacterAgent before the third revocation. In solo mode the physics probe creates a temporary fast non-vessel fixture and removes it after checking both search windows. The session probes temporarily suspend snapshot publication after resetting the real query pool. Inspect RESET, STOP, AVAILABLE, OUTCOME and FAULT in each log and reject a run that never reached the requested phase.
+
+For suite, verify SUITE clearLane=True before the first case. The observer starts at x = −400. Each spare bot starts at x = −720 with movement reset. Confirm BYSTANDER positions on the network client. A friendly that spawns on the target can legitimately prevent native fire. Keep the crossing test for intentional interference.

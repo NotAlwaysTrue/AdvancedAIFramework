@@ -7,10 +7,18 @@ namespace AdvancedAIFramework.Scheduling;
 internal abstract class Request(object policy, long sequence, double expires, TimeSpan timeout)
 {
     internal readonly object Policy = policy;
-    internal readonly long Sequence = sequence;
-    internal readonly double Expires = expires;
+    internal long Sequence { get; private set; } = sequence;
+    internal double Expires { get; private set; } = expires;
     internal readonly TimeSpan Timeout = timeout;
-    internal readonly long Created = Stopwatch.GetTimestamp();
+    internal long Created { get; private set; } = Stopwatch.GetTimestamp();
+
+    internal void Restart(long next, double deadline)
+    {
+        Debug.Assert(Work == null && !Cancelled && !Batchable);
+        Sequence = next;
+        Expires = deadline;
+        Created = Stopwatch.GetTimestamp();
+    }
     internal bool Cancelled;
     internal Work? Work;
     internal abstract bool Batchable { get; }

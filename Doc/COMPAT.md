@@ -1,6 +1,6 @@
-# Navigation compatibility in 2.0.0
+# Navigation compatibility in the CharacterAgent preview
 
-Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.0.0. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.0.1-e.8 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [control contract](NAVIGATION.md#character-control). Rebuild consumers even when the runtime manifest still reads 2.0.0. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
 | Available provider | Selection | Supported work |
 | --- | --- | --- |

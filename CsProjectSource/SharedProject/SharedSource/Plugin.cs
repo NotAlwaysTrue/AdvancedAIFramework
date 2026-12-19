@@ -36,7 +36,17 @@ public partial class Plugin : IBarotraumaPlugin
         AgentRuntime.Registry.Authority = Authority;
         AgentRuntime.Registry.ValidTarget = obj => obj is not Entity { Removed: true };
         AgentRuntime.Registry.Log = message => console.AddWarning(message);
-        harmony.PatchAll(typeof(Plugin).Assembly);
+        try
+        {
+            harmony.PatchAll(typeof(Plugin).Assembly);
+            CharacterAgent.ControlAvailable = true;
+        }
+        catch (Exception error)
+        {
+            CharacterAgent.ControlAvailable = false;
+            harmony.UnpatchSelf();
+            console.AddWarning($"AAF character control unavailable: {error.Message}");
+        }
         hooks.RegisterHook<PluginRoundStartedDelegate>(Start);
         hooks.RegisterHook<PluginGameModeUpdateDelegate>(Update);
         hooks.RegisterHook<PluginRoundEndedDelegate>(End);
@@ -174,6 +184,7 @@ public partial class Plugin : IBarotraumaPlugin
         StopNavigation();
         RouteInterpreters.Clear();
         AgentRuntime.Registry.End(AgentStopReason.Unloaded);
+        CharacterAgent.ControlAvailable = false;
         harmony.UnpatchSelf();
         Navigation.CharacterAgent.Trace = null;
         AgentRuntime.Registry.Log = null;

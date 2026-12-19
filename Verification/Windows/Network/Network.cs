@@ -9,7 +9,7 @@ using System.Net;
 using System.Runtime.Loader;
 [assembly:System.Runtime.CompilerServices.IgnoresAccessChecksTo("Barotrauma")]
 [assembly:System.Runtime.CompilerServices.IgnoresAccessChecksTo("DedicatedServer")]
-public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
+public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIntent>
 {
 #if CLIENT
     const string side="Client";
@@ -19,10 +19,15 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
     static readonly Harmony hook=new("local.joint.network");
     static void Log(string msg)=>File.AppendAllText("net"+side+".log",DateTime.UtcNow.ToString("HH:mm:ss.fff")+" "+msg+"\n");
     int stage, sample;
+    string mode;
+#if !CLIENT
+    TrialSequence control;
+#endif
     static Type DebugService => AppDomain.CurrentDomain.GetAssemblies()
         .First(a=>a.GetName().Name=="PathFindingOverhaul"+side).GetType("PathFindingOverhaul.PathFindingOverhaul",true);
 #if CLIENT
     bool selected,received,expired,restored;
+    float menuTime;
     void ObserveDebug()
     {
         if(!selected && Character.CharacterList.FirstOrDefault(c=>c.IsBot && c.IsOnPlayerTeam) is Character watched)
@@ -99,11 +104,17 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
     public void Dispose(){handle?.Dispose();hook.UnpatchSelf();}
     public void OnContentLoaded()
     {
-        Log("LOADED");
+        mode=File.Exists("networkmode.txt") ? File.ReadAllText("networkmode.txt").Trim() : "regression";
+        Log("LOADED "+mode);
+#if !QUALIFICATION
+        if(mode=="dock")
+            hook.Patch(AccessTools.Method(typeof(GameSession),nameof(GameSession.StartRound),[typeof(LevelData),typeof(bool)]),
+                postfix:new HarmonyMethod(typeof(TerrainTrial),nameof(TerrainTrial.PrepareVessel)){priority=Priority.First});
+#endif
 #if CLIENT
         GameMain.waitForKeyHit=false;
 #else
-        hook.Patch(AccessTools.Method(DebugService,"Authorized"),prefix:new HarmonyMethod(typeof(NetworkProbe),nameof(DebugPermission)));
+        if(mode=="regression") hook.Patch(AccessTools.Method(DebugService,"Authorized"),prefix:new HarmonyMethod(typeof(NetworkProbe),nameof(DebugPermission)));
 #endif
         PluginServiceProvider.GetService<ISimpleHookService>().RegisterHook<PluginOnPreUpdateDelegate>(Tick);
         DebugConsole.MessageHandler.Register("jointlog".ToIdentifier(),m=>{if(m.IsError)Log("ERR "+m.Text);});
@@ -114,24 +125,36 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
         if(stage<0)return;
         try {
 #if CLIENT
-            if(stage==0 && Screen.Selected==GameMain.MainMenuScreen && time>1)
+            if (DebugConsole.IsOpen || DebugConsole.Paused)
+            {
+                Log($"RESUME console={DebugConsole.IsOpen} paused={DebugConsole.Paused}");
+                DebugConsole.IsOpen=DebugConsole.Paused=false;
+            }
+            if(stage==0 && Screen.Selected==GameMain.MainMenuScreen)menuTime+=dt;
+            if(stage==0 && Screen.Selected==GameMain.MainMenuScreen && menuTime>3)
             {
                 stage=1;
-                GameMain.Client=new GameClient("JointTest",new LidgrenEndpoint(IPAddress.Loopback,38258),"Joint",default);
+                var port = int.Parse(Environment.GetEnvironmentVariable("JOINT_TEST_PORT") ?? "38258");
+                GameMain.Client=new GameClient("JointTest",new LidgrenEndpoint(IPAddress.Loopback,port),"Joint",default);
                 GameMain.Client.ClientPeer.AutomaticallyAttemptedPassword=Environment.GetEnvironmentVariable("JOINT_TEST_PASSWORD");
                 Log("CONNECT");
             }
             if(stage>=1 && (int)(time*10)>sample)
             {
                 sample=(int)(time*10);
-                Log($"CLIENT connected={GameMain.Client?.ClientPeer!=null} screen={Screen.Selected?.GetType().Name} authority={AgentRuntime.IsRunning} crew={Character.CharacterList.Count}");
-                if(Screen.Selected==GameMain.GameScreen) ObserveDebug();
+                Log($"CLIENT peer={GameMain.Client?.ClientPeer!=null} dialog={GUIMessageBox.VisibleBox?.GetType().Name} screen={Screen.Selected?.GetType().Name} authority={AgentRuntime.IsRunning} crew={Character.CharacterList.Count}");
+                if(mode=="regression" && Screen.Selected==GameMain.GameScreen) ObserveDebug();
                 if(Screen.Selected==GameMain.GameScreen)
-                    foreach(var c in Character.CharacterList.Where(c=>c.IsOnPlayerTeam))
-                        Log($"ACTOR id={c.ID} position={c.Position} move={c.AnimController.TargetMovement} selected={c.SelectedItem?.ID} climb={c.IsClimbing}");
+                    foreach(var c in Character.CharacterList.Where(c=>mode!="regression" || c.IsOnPlayerTeam))
+                        Log($"ACTOR id={c.ID} position={c.Position} hp={c.Vitality} move={c.AnimController.TargetMovement} selected={c.SelectedItem?.ID} climb={c.IsClimbing}");
             }
 #else
             if(GameMain.Server==null)return;
+            if(control!=null)
+            {
+                if(control.Tick())stage=-1;
+                return;
+            }
             if((int)time>sample)
             {
                 sample=(int)time;
@@ -139,7 +162,7 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
             }
             if(stage==0 && GameMain.Server.ConnectedClients.Count==1){stage=1;time=0;sample=0;Log("CONNECTED");}
             if(stage==1 && time>=4){
-                foreach(var command in new[]{"gamemode 0","sub AAF-PFO-NavLab","botcount 2","seed IxdvI76f","startgame"}) DebugConsole.ExecuteCommand(command);
+                foreach(var command in new[]{"gamemode 0","sub AAF-PFO-NavLab",mode=="regression"?"botcount 2":"botcount 3","seed IxdvI76f","startgame"}) DebugConsole.ExecuteCommand(command);
                 stage=2;time=0;sample=0;
             }
             if(stage==2 && Screen.Selected==GameMain.GameScreen && Level.Loaded!=null)
@@ -149,6 +172,21 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
             {
                 var sub=Submarine.MainSub;
                 origin=Hull.HullList.First(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")).WorldPosition-new Vector2(0,128);
+                if(mode!="regression")
+                {
+                    if(mode is "handoff" or "station" or "suite")
+                    {
+                        // The observer can spawn between the shooter and the second target.
+                        var observer=GameMain.Server.ConnectedClients.Single().Character;
+                        observer.TeleportTo(origin+new Vector2(-400,110));
+                        Log($"OBSERVER id={observer.ID} pos={observer.WorldPosition-origin}");
+                    }
+                    control=new(mode, Log);
+                    control.Start(Character.CharacterList.OfType<AICharacter>()
+                        .Where(c=>c.IsBot && c.IsOnPlayerTeam && c.AIController is HumanAIController)
+                        .OrderByDescending(c=>c.IsSecurity).ToArray(), origin);
+                    return;
+                }
                 actor=Character.CharacterList.OfType<AICharacter>().First(c=>c.IsBot && c.IsOnPlayerTeam && c.AIController is HumanAIController);
                 actor.TeleportTo(origin+new Vector2(-280,110));
                 var current=NavigationServices.Current ?? throw new Exception("missing navigation");
@@ -228,6 +266,6 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<Snapshot,Intent>
 #endif
         }catch(Exception e){stage=-1;Log("ERROR "+e);}
     }
-    public ValueTask<Intent> DecideAsync(Snapshot s,CancellationToken token)
-        =>ValueTask.FromResult(new Intent(s.Version,Motion.Navigate,default){Goal=new(s.Goal,s.Version){SearchSlice=32}});
+    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s,CancellationToken token)
+        =>ValueTask.FromResult(new ControlIntent(new(s.Movement.Version,Motion.Navigate,default){Goal=new(s.Movement.Goal,s.Movement.Version){SearchSlice=32}},s.Epoch));
 }

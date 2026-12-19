@@ -1,12 +1,12 @@
 # AdvancedAIFramework.ReferenceAssemblies
 
-Compile a .NET 8 Barotrauma plugin against [AdvancedAIFramework](https://github.com/NotAlwaysTrue/AdvancedAIFramework). This package contains six compiler reference assemblies for Barotrauma 1.15.38.1.
+Compile a .NET 8 Barotrauma plugin against [AdvancedAIFramework](https://github.com/NotAlwaysTrue/AdvancedAIFramework). This package contains six compiler reference assemblies for Barotrauma 1.15.40.0.
 
 Add the package to your BaroPlugin project's `CsProjectSource/References.props`.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[2.0.0]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[2.0.1-e.8]" PrivateAssets="all" />
 </ItemGroup>
 ```
 

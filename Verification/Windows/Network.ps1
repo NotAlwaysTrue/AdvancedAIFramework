@@ -1,3 +1,4 @@
+param([ValidateSet('station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1024,65534)][int]$Port=38258)
 if ((Split-Path $PSScriptRoot -Leaf) -ne 'JointTrial' -or
     (Split-Path (Split-Path $PSScriptRoot -Parent) -Leaf) -ne '.local') {
     throw 'Run the staged copy in .local/JointTrial. See Verification/Windows/README.md.'
@@ -7,11 +8,15 @@ $game=(Resolve-Path "$PSScriptRoot/Game").Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 $exe=Join-Path $game Barotrauma.exe
 if (Get-Process Barotrauma,DedicatedServer -ErrorAction SilentlyContinue | Where-Object { $_.Path -in @($exe,"$game\DedicatedServer.exe") }){throw 'Trial busy'}
-$tag="net-$(Get-Date -Format yyyyMMdd-HHmmss)"
+if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveUdpListeners().Port |
+    Where-Object { $_ -eq $Port -or $_ -eq $Port+1 }) { throw "Loopback port in use" }
+$tag="net-$Mode-$(Get-Date -Format yyyyMMdd-HHmmss)"
 $mods=Join-Path $game LocalMods
 $probe="$mods/JointNet"
 $names=@('AdvancedAIFramework')
-$names=@('PathFindingOverhaul')+$names
+if(!$WayPoint){$names=@('PathFindingOverhaul')+$names}
+elseif($Mode -eq 'regression'){throw 'The debug regression requires PFO.'}
+Set-Content "$game/networkmode.txt" $Mode -Encoding ascii
 foreach($name in $names){
  $base="$root/../$name"
  $null=New-Item -ItemType Directory -Force "$mods/$name/bin/Windows/Client","$mods/$name/bin/Windows/Server"
@@ -66,20 +71,23 @@ function Start-LocalTrial([string]$exeName,[string]$arguments){
  $info.WorkingDirectory=$game
  $info.Arguments=$arguments
  $info.Environment['JOINT_TEST_PASSWORD']=$pw
+ $info.Environment['JOINT_TEST_PORT']=[string]$Port
  $proc=[Diagnostics.Process]::Start($info)
  return @{proc=$proc; output=$proc.StandardOutput.ReadToEndAsync(); errors=$proc.StandardError.ReadToEndAsync(); name=$exeName}
 }
 Set-Content "$game/netServer.log","$game/netClient.log" $tag
 try {
- $server=Start-LocalTrial DedicatedServer "-name Joint -public false -upnp false -port 38258 -queryport 38259 -password $pw -simpleio"
+ $server=Start-LocalTrial DedicatedServer "-name Joint -public false -upnp false -port $Port -queryport $($Port+1) -password $pw -simpleio"
  $processes+=$server
  $deadline=(Get-Date).AddSeconds(60)
  do {Start-Sleep -Milliseconds 500}until($server.proc.HasExited -or (Select-String "$game/netServer.log" -Pattern 'LOOPBACK 127.0.0.1|ERROR' -Quiet) -or (Get-Date) -gt $deadline)
  if(!(Select-String "$game/netServer.log" -Pattern 'LOOPBACK 127.0.0.1' -Quiet)){throw "No loopback confirmation"}
  $client=Start-LocalTrial Barotrauma "-skipintro"
  $processes+=$client
- $deadline=(Get-Date).AddSeconds(200)
- do {Start-Sleep -Seconds 1}until($server.proc.HasExited -or $client.proc.HasExited -or (Select-String "$game/netServer.log","$game/netClient.log" -Pattern ' ERROR | DONE' -Quiet) -or (Get-Date) -gt $deadline)
+ $deadline=(Get-Date).AddSeconds(230)
+ # Only the probe emits a terminal marker after the timestamp. Forwarded console messages start with ERR.
+ $terminal='^\d{2}:\d{2}:\d{2}\.\d{3} (ERROR|DONE)( |$)'
+ do {Start-Sleep -Seconds 1}until($server.proc.HasExited -or $client.proc.HasExited -or (Select-String "$game/netServer.log","$game/netClient.log" -Pattern $terminal -CaseSensitive -Quiet) -or (Get-Date) -gt $deadline)
 }finally{
  foreach($p in $processes){
   if(!$p.proc.HasExited){$p.proc.Kill();$p.proc.WaitForExit()}

@@ -4,6 +4,13 @@ using AdvancedAIFramework.Scheduling;
 
 namespace AdvancedAIFramework.Runtime;
 
+// Admission runs before the current lifetime or applied count can change.
+internal interface IStagedAction<A>
+{
+    bool Stage(GroupAction<A> assignment, double expires);
+    bool StillAuthorized(GroupAction<A> assignment);
+}
+
 internal abstract class AgentInstance(AgentRegistry registry, object target, AgentContext context,
     object agent, AgentOptions options, IRuntimeGroup? group) : IAgentHandle, IScheduled
 {
@@ -100,11 +107,13 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
         catch (Exception ex) { Pending = null; Fail(ex.Message); }
     }
 
-    protected bool Deliver<T, A>(IAgent<T, A> receiver, A value, Request request)
+    protected bool Deliver<T, A>(IAgent<T, A> receiver, GroupAction<A> assignment, Request request, double deadline)
     {
+        var staged = receiver as IStagedAction<A>;
+        if (staged != null && !staged.Stage(assignment, deadline)) { Skip(); return false; }
         action = true;
-        Expires = request.Expires;
-        try { receiver.ApplyAction(value); }
+        Expires = deadline;
+        try { if (staged == null) receiver.ApplyAction(assignment.Action); }
         catch (Exception ex) { Safe(Invalidate); Fail(ex.Message); return false; }
         if (Group != null && (!Running || !action)) return false;
         Stats = Stats with { Applied = Stats.Applied + 1, ConsecutiveFailures = 0,
@@ -229,14 +238,22 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
         }
     }
 
-    internal bool Apply(A action, Request request) => Deliver(agent, action, request);
+    internal bool Apply(GroupAction<A> action, Request request, double deadline) =>
+        Deliver(agent, action, request, deadline);
 
-    internal bool CanExecute(GroupAction<A> action)
+    internal bool CanExecute(GroupAction<A> action, bool published = false)
     {
-        try { return agent is not IGroupActionValidator<A> guard || guard.CanExecute(action); }
+        try
+        {
+            if (published && agent is IStagedAction<A> staged) return staged.StillAuthorized(action);
+            return agent is not IGroupActionValidator<A> guard || guard.CanExecute(action);
+        }
         catch (Exception ex) { Fail(ex.Message, fatal: true); return false; }
     }
 
+    // Reuse only successful single-policy requests after their worker and delivery
+    // both return. Cancelled, queued, timed-out and shared batch requests never enter this slot.
+    private Request<T,A>? idleRequest;
     private bool enriching;
     private ObservationResult<T> result;
     protected override void Attached() => agent.OnAttached(Context);
@@ -245,7 +262,11 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
 
     protected override void Observe()
     {
-        var request = new Request<T,A>(policy!, Context.DecisionId, Registry.Time + Options.Lifetime, Options.InferenceTimeout);
+        var request = idleRequest;
+        idleRequest = null;
+        double expires = Registry.Time + Options.Lifetime;
+        if (request == null) request = new Request<T,A>(policy!, Context.DecisionId, expires, Options.InferenceTimeout);
+        else request.Restart(Context.DecisionId, expires);
         Pending = request;
         request.Observation = agent.Observe();
         if (request.Cancelled) return;
@@ -304,7 +325,16 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
             return;
         }
         Pending = null;
-        if (!enriching) Apply(request.Action, request);
+        if (!enriching)
+        {
+            if (Apply(new(Key, request.Action), request, request.Expires) && !request.Batchable && !request.Cancelled)
+            {
+                request.Work = null;
+                request.Observation = default!;
+                request.Action = default!;
+                idleRequest = request;
+            }
+        }
         else if (result.Status is ObservationStatus.Skip or ObservationStatus.Cancelled) Skip();
         else Fail("Observation failed");
     }

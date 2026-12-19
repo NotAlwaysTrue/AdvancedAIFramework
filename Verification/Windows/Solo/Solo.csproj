@@ -10,11 +10,11 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <AssemblyMetadata Include="GameVersion" Value="1.15.38.1" />
+    <AssemblyMetadata Include="GameVersion" Value="1.15.40.0" />
     <PackageReference Include="HarmonyX" Version="2.16.0" />
     <PackageReference Include="System.Collections.Immutable" Version="9.0.0" />
-    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" Version="1.15.38.1" />
-    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="1.15.38.1" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" Version="1.15.40.0" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="1.15.40.0" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="PathFindingOverhaulClient"><HintPath>../../../../PathFindingOverhaul/bin/Windows/Client/PathFindingOverhaulClient.dll</HintPath></Reference>

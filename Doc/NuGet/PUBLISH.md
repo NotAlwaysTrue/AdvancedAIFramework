@@ -1,6 +1,6 @@
 # Publish AdvancedAIFramework.ReferenceAssemblies
 
-[Run the NuGet workflow](https://github.com/NotAlwaysTrue/AdvancedAIFramework/actions/workflows/nuget.yml) manually from GitHub Actions. Each run builds one .NET 8 package from this repository with the .NET 10 SDK. It includes six compiler references for Barotrauma 1.15.38.1. See [README.md](README.md) for the consumer setup.
+[Run the NuGet workflow](https://github.com/NotAlwaysTrue/AdvancedAIFramework/actions/workflows/nuget.yml) manually from GitHub Actions. Each run builds one .NET 8 package from this repository with the .NET 10 SDK. It includes six compiler references for Barotrauma 1.15.40.0. See [README.md](README.md) for the consumer setup.
 
 The workflow reads `PackageVersion` directly from the project. Use the numeric runtime version in the assembly and manifest. Keep the exact NuGet version including any prerelease suffix in the template package and example dependencies.
 

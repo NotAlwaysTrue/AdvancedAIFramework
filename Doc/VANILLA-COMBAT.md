@@ -1,6 +1,6 @@
-# Experimental vanilla combat during AAF navigation
+# Vanilla combat during AAF navigation (preview)
 
-A human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Existing policies and group actions keep their current format. In multiplayer the server owns the decision.
+A human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Grant permission at binding and choose `new ControlIntent(movement, snapshot.Epoch, Source: CombatSource.Vanilla)` in the policy. The console changes permission only. In multiplayer the server owns the decision.
 
 ```csharp
 var agent = new CharacterAgent(bot) { EnableVanillaCombat = true };
@@ -24,7 +24,7 @@ Turning the option off leaves the current navigation assignment in place. The sw
 | Deferred | A conflicting interaction, selection, input, locomotion state or crew AI setting prevents the combat update. |
 | Watching | The game has no eligible combat objective to execute this step. |
 | Active | A native combat objective ran for the reported target. This can include observing or waiting. It does not establish a hit. |
-| Faulted | The bridge logged an exception and stopped updating combat on this binding. Switch off and back on to retry. |
+| Faulted | The bridge logged an exception and stopped updating combat on this binding. Investigate the cause before creating a fresh binding. |
 
 ## Scope
 
@@ -32,4 +32,4 @@ AAF does not check the game version before running vanilla combat. The bridge us
 
 The bridge uses native perception, objective sorting and updates, and the current human combat objective or the first combat child of a fight-intruders objective. It checks for visible enemies even aboard a friendly submarine for unescorted bots. Objective updates can change the game's objective list and inventory. The bridge does not run the full human controller or recursively execute pursuit, retreat or item-fetching objectives. The movement assignment keeps priority. Full-controller Harmony postfixes remain skipped on claimed steps.
 
-Walking, swimming and holding still are eligible. Climbing, dropping, route operations, selected stations and conflicting input take priority. Existing navigation rules still apply to waiting for a path, arrival and holding a station. This option supplies no custom target command, independent action lifetime or enemy-creature adapter. It does not require PathFinding Overhaul.
+Grounded walking and stationary steps are eligible. This includes Stop, waiting for a path without other interactions and holding a station. The assigned route remains in force when an enemy leaves weapon range. A native combat objective can keep aiming without hitting the target, especially when it would normally move to adjust distance. Swimming, falling, clearance, queuing and crouching defer combat. Climbing, dropping, route operations, selected stations and conflicting input take priority. Existing navigation rules still apply to waiting for a path, arrival and holding a station. Set `YieldToVanillaCombat` to allow temporary native movement and automatic route recovery. An explicit Return during a yield suppresses that recovery. For a specific target choose the separate Policy source. It does not require PathFinding Overhaul.

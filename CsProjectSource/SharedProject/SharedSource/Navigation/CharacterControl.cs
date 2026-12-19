@@ -1,0 +1,230 @@
+using AdvancedAIFramework.API;
+using AdvancedAIFramework.Runtime;
+using Barotrauma;
+using Microsoft.Xna.Framework;
+using System.Collections.Immutable;
+
+namespace AdvancedAIFramework.Navigation;
+
+public sealed partial class CharacterAgent
+{
+    internal static bool ControlAvailable;
+    private static long nextEpoch;
+    private long epoch, revision;
+    private bool returned, transitioned;
+    private ControlOwner owner;
+    private ControlResult lastControl;
+    private GroupAction<ControlIntent>? pending;
+    private Intent movement;
+    private double deadline;
+    private long? stagedPlan;
+    private readonly Dictionary<ushort, (Character Entity, CharacterRef Token)> characters = [];
+    private readonly HashSet<CharacterRef> issued = [];
+    private ImmutableArray<CharacterRef> visibleTargets = [], observedTargets = [];
+    public EventHistory<ControlResult> ControlEvents { get; } = new();
+    public EventHistory<CombatRequestFeedback> RequestEvents { get; } = new();
+
+    private void ResetControl()
+    {
+        epoch = Interlocked.Increment(ref nextEpoch);
+        returned = transitioned = false;
+        owner = ControlOwner.Unclaimed;
+        lastControl = default;
+        pending = null;
+        characters.Clear();
+        issued.Clear();
+        visibleTargets = observedTargets = [];
+        ledger = default;
+        source = CombatSource.Off;
+        requestFeedback = lastTerminal = default;
+        ControlEvents.Reset(scope);
+        RequestEvents.Reset(scope);
+    }
+
+    void IEpisodeAgent.OnEpisodeStarted() => RefreshScope();
+    void IEpisodeAgent.OnEpisodeReset() => RefreshScope();
+    void IEpisodeAgent.OnEpisodeEnded() => ResetControl();
+
+    private void RequireBinding()
+    {
+        AgentRuntime.Registry.CheckThread();
+        if (!AgentRuntime.IsRunning || context == null || Active.GetValueOrDefault(controller) != this || !Owns)
+            throw new InvalidOperationException("Requires a live character binding.");
+        RefreshScope();
+    }
+
+    private static bool Current(Character value) => !value.Removed && !value.IsDead &&
+        ReferenceEquals(Entity.FindEntityByID(value.ID), value);
+
+    public CharacterRef TrackCharacter(Character value)
+    {
+        RequireBinding();
+        if (value == actor || !Current(value)) throw new ArgumentException("Invalid character.", nameof(value));
+        if (characters.TryGetValue(value.ID, out var old) && ReferenceEquals(old.Entity, value)) return old.Token;
+        var token = new CharacterRef(scope, value.ID, ++revision);
+        characters[value.ID] = (value, token);
+        issued.Add(token);
+        return token;
+    }
+
+    public bool UntrackCharacter(CharacterRef value)
+    {
+        RequireBinding();
+        return characters.TryGetValue(value.EntityId, out var entry) && entry.Token == value &&
+            characters.Remove(value.EntityId);
+    }
+
+    private Character? Resolve(CharacterRef value) =>
+        characters.TryGetValue(value.EntityId, out var entry) && entry.Token == value && Current(entry.Entity)
+            ? entry.Entity : null;
+
+    private void RefreshTargets()
+    {
+        ImmutableArray<CharacterRef>.Builder? changed = null;
+        int i = 0;
+        foreach (var (id, entry) in characters)
+        {
+            if (!Current(entry.Entity)) { characters.Remove(id); continue; }
+            if (!VisibleNow(entry.Entity)) continue;
+            if (changed == null && (i >= visibleTargets.Length || visibleTargets[i] != entry.Token))
+            {
+                changed = ImmutableArray.CreateBuilder<CharacterRef>();
+                changed.AddRange(visibleTargets.AsSpan(0, i));
+            }
+            changed?.Add(entry.Token);
+            i++;
+        }
+        if (changed != null) visibleTargets = changed.ToImmutable();
+        else if (i != visibleTargets.Length) visibleTargets = visibleTargets[..i];
+    }
+
+    public ControlSnapshot Observe()
+    {
+        RequireBinding();
+        bool capture = observedDecision != context.DecisionId;
+        var snapshot = ObserveMovement();
+        RefreshTargets();
+        if (capture) observedTargets = visibleTargets;
+        var caps = ControlCapabilities.Return;
+        if (controller is HumanAIController)
+        {
+            caps |= ControlCapabilities.Walk | ControlCapabilities.Stop;
+            if (EnablePolicyCombat && !policyFault) caps |= ControlCapabilities.Policy;
+            if (enableCombat && !vanillaFault)
+                caps |= ControlCapabilities.Vanilla | (YieldToVanillaCombat ? ControlCapabilities.Yield : 0);
+        }
+        return new(snapshot, epoch, owner, context.SimulationTime, caps, visibleTargets, requestFeedback, lastControl)
+            { LastTerminal = lastTerminal, Returned = returned };
+    }
+
+    private bool ArrivalMatches(ArrivalCheck check) =>
+        generation != 0 && check.Generation == generation && check.GoalVersion == Progress.GoalVersion &&
+        Progress.Arrived && Navigating(task.Motion) && StationValid && AtStation();
+
+    public bool CanExecute(GroupAction<ControlIntent> assignment)
+    {
+        var command = assignment.Action;
+        if (!command.ValidFor(epoch, returned, assignment.ExclusiveResource) ||
+            !ValidMovement(command.Movement, assignment.ExclusiveResource) ||
+            context.GroupId.HasValue && assignment.Key != new GroupMemberKey(context.Id, context.EpisodeId)) return false;
+        if ((command.Order == ControlOrder.Return || returned && command.Order == ControlOrder.Keep) &&
+            assignment.SharedResource != null) return false;
+        if (command.Order == ControlOrder.Return && !returned &&
+            (!Able || owner != ControlOwner.Framework && yieldedEnemy == null ||
+             command.ReturnCondition is { } check && !ArrivalMatches(check))) return false;
+        if (command.Order == ControlOrder.Retake && (!Able || !CanJoin(command.Movement))) return false;
+        return command.Request is not { } request ||
+            issued.Contains(request.Target) && ledger.Accepts(request) &&
+            (request == ledger.Last || observedTargets.Contains(request.Target));
+    }
+
+    private bool CanJoin(Intent move)
+    {
+        if (move.Motion is not (Motion.FollowRoute or Motion.FollowPath)) return true;
+        var first = preset[0];
+        if (!first.Point.Valid || !CanApproach(first)) return false;
+        var delta = first.Point.Delta(actor);
+        if (!actor.AnimController.InWater && Math.Abs(delta.Y) > 64 && first.Node.Interaction == null)
+            return false;
+        return Submarine.CheckVisibility(actor.SimPosition,
+            actor.SimPosition + FarseerPhysics.ConvertUnits.ToSimUnits(delta)) == null;
+    }
+
+    bool IStagedAction<ControlIntent>.StillAuthorized(GroupAction<ControlIntent> action) =>
+        pending == action && stagedPlan == context.ActivePlanId &&
+        ValidMovement(action.Action.Movement, action.ExclusiveResource);
+
+    bool IStagedAction<ControlIntent>.Stage(GroupAction<ControlIntent> action, double expires) => Stage(action, expires);
+
+    private bool Stage(GroupAction<ControlIntent> assignment, double expires)
+    {
+        if (!double.IsFinite(expires) || context.SimulationTime >= expires || !CanExecute(assignment))
+        {
+            if (assignment.Action.Order == ControlOrder.Retake && returned && !preset.IsDefaultOrEmpty &&
+                !CanJoin(assignment.Action.Movement))
+                ControlEvents.Add(new(epoch, ControlOrder.Retake, ControlReason.InvalidRoute,
+                    context.SimulationStep, context.ActivePlanId, Progress));
+            if (assignment.Action.Request is { } invalid)
+                RequestEvents.Add(new(CombatSource.Policy, invalid.Sequence, CombatStatus.Rejected,
+                    !ledger.Accepts(invalid) ? CombatReason.Replay : CombatReason.InvalidPayload,
+                    null, 0, 0, expires));
+            return false;
+        }
+        var move = assignment.Action.Movement;
+        if (move.Direction.LengthSquared() > 1) move = move with { Direction = Vector2.Normalize(move.Direction) };
+        movement = Canonical(move);
+        pending = assignment;
+        stagedPlan = context.ActivePlanId;
+        transitioned = false;
+        deadline = expires;
+        return true;
+    }
+
+    public void ApplyAction(ControlIntent action)
+    {
+        RequireBinding();
+        if (context.GroupId.HasValue) throw new InvalidOperationException("Submit through the group plan.");
+        Stage(new(new(context.Id, context.EpisodeId), action), double.MaxValue);
+    }
+
+    private bool Staged => pending != null && stagedPlan == context.ActivePlanId &&
+        context.SimulationTime < deadline && Active.GetValueOrDefault(controller) == this &&
+        AgentRuntime.IsRunning && AgentRuntime.Registry.Authority() && Owns;
+
+    private bool PrepareControl(out Intent next)
+    {
+        next = movement;
+        if (!Staged || pending is not { } assignment || !ValidMovement(next, assignment.ExclusiveResource))
+        {
+            OnActionInvalidated();
+            return false;
+        }
+        // An unavailable member may hold an authorized, resource-free Stop. Keep
+        // the plan receipt for revalidation without claiming any controller step.
+        if (!Able) return false;
+        var command = assignment.Action;
+        if (transitioned || command.Order == ControlOrder.Keep) return !returned;
+        transitioned = true;
+        if (command.Order == ControlOrder.Return && returned) return false;
+        var previous = Progress;
+        bool release = command.Order == ControlOrder.Return;
+        if (release && command.ReturnCondition is { } check && !ArrivalMatches(check))
+        {
+            ControlEvents.Add(new(epoch, command.Order, ControlReason.Displaced, context.SimulationStep, stagedPlan, previous));
+            if (context.GroupId.HasValue) { OnActionInvalidated(); return false; }
+            next = movement = task;
+            return true;
+        }
+        StopSource(CombatReason.Cancelled);
+        RevokeControl();
+        if (!Staged || pending != assignment || !Able) return false;
+        if (release && previous.Arrived) Progress = previous;
+        returned = release;
+        owner = release ? ControlOwner.Vanilla : ControlOwner.Unclaimed;
+        lastControl = new(epoch, command.Order, release ? previous.Arrived ? ControlReason.Arrived :
+            ControlReason.Aborted : ControlReason.Retaken, context.SimulationStep, stagedPlan, previous) { Scope = scope, Command = command };
+        ControlEvents.Add(lastControl);
+        epoch = Interlocked.Increment(ref nextEpoch);
+        return !release;
+    }
+}

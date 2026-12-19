@@ -8,7 +8,7 @@ AdvancedAIFramework (AAF) runs agents in Barotrauma using C#, .NET 8 and [BaroPl
 
 ## Build and enable AAF
 
-Place the repository in `Barotrauma/LocalMods/AdvancedAIFramework`. Run the following commands from the repository root. The project includes solutions for Windows, Linux and macOS. The commands below were tested on Windows with Barotrauma 1.15.38.1.
+Place the repository in `Barotrauma/LocalMods/AdvancedAIFramework`. Run the following commands from the repository root. The project includes solutions for Windows, Linux and macOS. The projects target Barotrauma 1.15.40.0.
 
 ```powershell
 dotnet build CsProjectSource/ClientProject/WindowsClient.csproj -c Release
@@ -19,7 +19,7 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For AAF 2.0.0, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.0.0]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.0.1-e.8]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
@@ -49,7 +49,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="[2.0.0]" PrivateAssets="all" />
+                  Version="[2.0.1-e.8]" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.
@@ -121,7 +121,7 @@ Use [CharacterAgent](../CsProjectSource/SharedProject/SharedSource/Navigation/Ch
 - **Basic movement** uses `Motion.Walk`, `Swim`, `Climb`, `Drop` or `Stop`. Register original item references with `TrackItem` before targeting their IDs. Increment `Sequence` for each separate one-shot interaction.
 - **Supplied paths** accept points via `SetPath` and `Motion.FollowPath`. For doors and ladders, call `SetRoute`, track each operation object and passage, and return `Motion.FollowRoute` with a goal. Leave `AllowReplan` disabled for fully manual execution. These actions work without a navigation service.
 - **Live routes** use `Motion.Navigate` with a fixed `NavigationGoal`, station and reservation version. For an item, track the original item before binding and include its ID in the goal. Renewing the same task retains the route and pending request. AAF selects the built-in waypoint service or a registered provider. See [route queries and custom interpreters](NAVIGATION.md) and the [optional adapter guide](COMPAT.md).
-- **Control lifecycle** starts when the first valid action reaches its simulation step. During that step only the owning generation can handle input and replace the controller call. The binding itself permits normal AI updates. Read `Progress` on the simulation thread or `Snapshot.Progress` in the policy. To withdraw a task, stop issuing its intent and call `Cancel(progress.Generation)`. Release the binding to return control permanently. Set `CharacterAgent.Trace` for per-step diagnostics and clear the callback when unloading.
+- **Control lifecycle** starts when the first valid action reaches its simulation step. During that step only the owning generation can handle input and replace the controller call. The binding itself permits normal AI updates. Read `Progress` on the simulation thread or `ControlSnapshot.Movement.Progress` in the policy. To withdraw a task, stop issuing its intent and call `Cancel(progress.Generation)`. Release the binding to return control permanently. Set `CharacterAgent.Trace` for per-step diagnostics and clear the callback when unloading.
 
 ### Diagnostics
 

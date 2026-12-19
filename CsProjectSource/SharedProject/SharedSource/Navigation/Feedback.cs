@@ -22,6 +22,7 @@ public sealed partial class CharacterAgent
         EventScope current = new(context.RoundId,context.Id,context.EpisodeId);
         if (scope == current) return;
         scope = current;
+        ResetControl();
         Receipts.Reset(scope);
         CombatEvents.Reset(scope);
         stages.Clear();
@@ -64,7 +65,7 @@ public sealed partial class CharacterAgent
 
     private void RecordCombat()
     {
-        if (!EnableVanillaCombat) return;
+        if (source != CombatSource.Vanilla || !EnableVanillaCombat) return;
         ushort? visible = CombatTargetId is ushort id && Entity.FindEntityByID(id) is Character c &&
             VisibleNow(c) ? id : null;
         string? reason = CombatState switch

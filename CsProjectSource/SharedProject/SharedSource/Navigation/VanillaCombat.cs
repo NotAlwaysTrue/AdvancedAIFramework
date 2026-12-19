@@ -14,7 +14,9 @@ public sealed partial class CharacterAgent
 
     private bool YieldCombat()
     {
-        if (!YieldToVanillaCombat || !enableCombat || controller is not HumanAIController human) return false;
+        if (controller is not HumanAIController human) return false;
+        bool enabled = source == CombatSource.Vanilla && YieldToVanillaCombat && enableCombat && !vanillaFault;
+        if (!enabled && yieldedEnemy == null) return false;
         if (yieldedEnemy == null && CombatState == VanillaCombatState.Active && CombatTargetId is ushort target &&
             Entity.FindEntityByID(target) is Character enemy)
         {
@@ -25,15 +27,17 @@ public sealed partial class CharacterAgent
             yieldedEnemy = enemy;
         }
         if (yieldedEnemy == null) return false;
-        if (yieldedEnemy is { Removed:false, IsDead:false, IsIncapacitated:false } threat &&
+        if (enabled && yieldedEnemy is { Removed:false, IsDead:false, IsIncapacitated:false } threat &&
             !human.IsFriendly(threat) && human.ObjectiveManager.CurrentObjective is AIObjectiveCombat or AIObjectiveFightIntruders)
         {
+            owner = ControlOwner.Vanilla;
             CombatState = VanillaCombatState.Active;
             CombatTargetId = threat.ID;
             Progress = Progress with { State = NavigationState.Yielded, Reason = "Vanilla combat", Arrived = false };
             return true;
         }
         yieldedEnemy = null;
+        owner = ControlOwner.Unclaimed;
         CombatTargetId = null;
         CombatState = VanillaCombatState.Watching;
         if (Navigating(task.Motion)) Replan("Combat ended",cleared:true);
@@ -50,44 +54,12 @@ public sealed partial class CharacterAgent
     internal void SetVanillaCombat(bool enabled)
     {
         if (enableCombat == enabled) return;
+        if (source != CombatSource.Vanilla) { enableCombat = enabled; return; }
         ReleaseCombatInputs();
         enableCombat = enabled;
         CombatState = VanillaCombatState.Disabled;
         CombatTargetId = null;
         scanTimer = 0;
-    }
-
-    // Native animations also consume combat input after Character.Control. Keep it
-    // through the step and clear only the keys we introduced before the next one.
-    private void PrepareCombat(float dt)
-    {
-        if (!EnableVanillaCombat || CombatState == VanillaCombatState.Faulted) return;
-        ReleaseCombatInputs();
-        CombatTargetId = null;
-        if (controller is not HumanAIController human)
-        {
-            CombatState = VanillaCombatState.Unsupported;
-            return;
-        }
-        CombatState = VanillaCombatState.Deferred;
-        if (!CanWrite || HumanAIController.DisableCrewAI || actor.IsClimbing || Progress.State == NavigationState.Clearing ||
-            actor.SelectedItem != null || actor.SelectedSecondaryItem != null ||
-            intent.Interaction != Interaction.None || intent.Motion is not (Motion.Walk or Motion.Stop or Motion.Swim) ||
-            actor.IsKeyDown(InputType.Aim) || actor.IsKeyDown(InputType.Shoot)) return;
-
-        try { RunCombat(human, dt); }
-        catch (Exception error)
-        {
-            CombatState = VanillaCombatState.Faulted;
-            CombatTargetId = null;
-            AgentRuntime.Registry.Log?.Invoke($"#{context.Id} vanilla combat disabled: {error.Message}");
-        }
-        finally
-        {
-            combatAim = actor.IsKeyDown(InputType.Aim);
-            combatShoot = actor.IsKeyDown(InputType.Shoot);
-            if (!CanWrite || CombatState == VanillaCombatState.Faulted) ReleaseCombatInputs();
-        }
     }
 
     private void RunCombat(HumanAIController human, float dt)
@@ -106,12 +78,13 @@ public sealed partial class CharacterAgent
             {
                 scanTimer = human.enemyCheckInterval;
                 human.VisibleHulls = actor.GetVisibleHulls();
-                if (!actor.IsEscorted) human.SpotEnemies();
+                if (CanWrite && !actor.IsEscorted) human.SpotEnemies();
             }
             if (!CanWrite) return;
             if (human.SortTimer <= 0)
             {
                 manager.SortObjectives();
+                if (!CanWrite) return;
                 human.SortTimer = HumanAIController.sortObjectiveInterval;
             }
             else human.SortTimer -= dt;
@@ -141,8 +114,11 @@ public sealed partial class CharacterAgent
         }
         finally
         {
-            if (previous != null) previous.steering = steering;
-            human.steeringManager = previous;
+            if (Owns && AgentRuntime.Registry.Authority() && Active.GetValueOrDefault(controller) == this)
+            {
+                if (previous != null) previous.steering = steering;
+                human.steeringManager = previous;
+            }
         }
     }
 

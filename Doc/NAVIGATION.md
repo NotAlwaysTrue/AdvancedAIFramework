@@ -11,23 +11,55 @@ AAF uses Barotrauma's WayPoint graph in single player and on the multiplayer ser
 | Route nodes with interactions | Track items and call `SetRoute` | `FollowRoute` with a goal |
 | Fixed point or item | Track the original item if applicable | `Navigate` with a goal |
 
-Use the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) for all four cases. Set up the character on the simulation thread. Read `snapshot.Progress` in the policy. A successful path query means the service found a route. Wait for `Progress.Arrived` to report arrival.
+Use the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) for all four cases. Set up the character on the simulation thread. Read `snapshot.Movement.Progress` in the policy. A successful path query means the service found a route. Wait for `Progress.Arrived` to report arrival.
 
 ## Request a route
 
 For normal execution a policy returns the same intent each decision while pursuing a fixed destination.
 
 ```csharp
-return new Intent(snapshot.Version, Motion.Navigate, default)
+var movement = new Intent(snapshot.Movement.Version, Motion.Navigate, default)
 {
     Goal = new NavigationGoal(destination, goalVersion),
     Station = "workbench",
     ReservationVersion = leaseVersion,
     AllowReplan = true
 };
+return new ControlIntent(movement, snapshot.Epoch);
 ```
 
 Use `AdvancedAIFramework.Navigation` for these types. Positions default to world coordinates in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
+
+## Character control
+
+Bind an `IPolicy<ControlSnapshot, ControlIntent>`. Keep game objects on the simulation thread. An ordinary decision returns the authorized movement and the observed epoch. The default source is Off. Changing the combat request leaves the navigation generation and station lease alone.
+
+```csharp
+var m = snapshot.Movement;
+var p = m.Progress;
+var stop = new Intent(m.Version, Motion.Stop, default);
+if (snapshot.Returned)
+    return retake ? new ControlIntent(movement, snapshot.Epoch, ControlOrder.Retake)
+                  : new ControlIntent(stop, snapshot.Epoch);
+if (p.Arrived && p.GoalVersion == goalVersion)
+    return new ControlIntent(stop, snapshot.Epoch, ControlOrder.Return)
+        { ReturnCondition = new(p.Generation, p.GoalVersion) };
+return new ControlIntent(movement, snapshot.Epoch);
+```
+
+An unconditional Return uses the same empty Stop without a condition. AAF releases its route and inputs, keeps the binding observable and increments the epoch. An accepted Retake starts a new generation. Pausing suspends observation and preserves the explicit return lock. A temporary combat yield has `Returned == false`. Check `LastControl.Previous` for the original navigation outcome and use a task progress reader for business completion.
+
+Enable `EnablePolicyCombat` on a human binding. Register candidates with `agent.TrackCharacter(character)` after binding. Select a visible token from `snapshot.Targets`. Calling `UntrackCharacter` retires the token. A new entity with the same numeric ID cannot inherit it.
+
+```csharp
+var request = new CombatRequest(++sequence, AdvancedAIFramework.Navigation.CombatAction.Engage,
+    chosenToken, snapshot.SimulationTime + 0.2);
+return new ControlIntent(movement, snapshot.Epoch, Source: CombatSource.Policy, Request: request);
+```
+
+The preview executor uses an already held melee weapon against a visible, valid hostile in reach. It never searches for weapons, pursues or switches targets. It defers a swing when a second visible character occupies melee reach. A moving body may still enter after the physics action starts. A confirmed swing is an execution event. Damage requires separate evidence. EngageOnce spends its single attempt when entering the weapon component. Engage can try once per step. A new target or renewal needs a larger positive sequence. Repeating an identical request cannot extend its original action or group deadline. Return, cancellation and source changes end the request. Select [Vanilla](VANILLA-COMBAT.md) explicitly to enable native decisions.
+
+Read `ControlEvents`, `RequestEvents`, `Receipts` and `CombatEvents` with independent cursors. Save each page's `Next`. On `ScopeChanged`, discard prior episode state. Record missing ranges before consuming retained events. Request sequence numbers and event cursor numbers are independent.
 
 ## Obstacle clearance
 

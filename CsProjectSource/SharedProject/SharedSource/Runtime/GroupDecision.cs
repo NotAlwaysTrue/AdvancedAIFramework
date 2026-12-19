@@ -251,7 +251,7 @@ internal sealed partial class AgentGroup<G, T, A>
         for (int i = 0; i < frozen.Length; i++)
         {
             var member = frozen[i];
-            if (member.Key != snapshot.Members[i].Key || !actions.TryGetValue(member.Key, out var action))
+            if (member.Key != snapshot.Members[i].Key || member.Context.DecisionId != snapshot.Members[i].DecisionId || !actions.TryGetValue(member.Key, out var action))
             {
                 Reject($"Wrong member key for #{member.Id}");
                 return;
@@ -316,7 +316,7 @@ internal sealed partial class AgentGroup<G, T, A>
         {
             if (Context.ActivePlanId != frame.GroupDecisionId) break;
             if (!actions.TryGetValue(member.Key, out var assignment)) continue;
-            if (member.Apply(assignment.Action, request)) continue;
+            if (member.Apply(assignment, request, plan.ExpiresAt)) continue;
             if (!RevokeAffected(member.Id,GroupInvalidation.ExecutionFailed))
                 Revoke(GroupInvalidation.ExecutionFailed);
             next = 0;

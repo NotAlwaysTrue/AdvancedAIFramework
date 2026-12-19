@@ -14,25 +14,42 @@ public sealed partial class CharacterAgent
     {
         public long Round, Step, Generation;
         public bool Driven;
+        public bool NativeAim, NativeShoot, NativeUse;
+        public Item? NativeLadder;
+        public bool Previous => Round == AgentRuntime.Metrics.RoundId && Step + 1 == AgentRuntime.Registry.Step;
         public bool Current => AgentRuntime.IsRunning && Round == AgentRuntime.Metrics.RoundId && Step == AgentRuntime.Registry.Step;
     }
     private static readonly ConditionalWeakTable<AIController, Stamp> Writes = new();
     private bool ownsMove, ownsDown, ownsCrouch, ownsUse;
     private Item? selected;
 
-    private bool CanWrite => ready && generation != 0 && AgentRuntime.IsRunning && Owns && Able &&
+    private bool CanWrite => ControlAvailable && !returned && ready && generation != 0 && Staged && Able &&
         preparedStep == AgentRuntime.Registry.Step && context.SimulationStep == preparedStep &&
         (context.GroupId == null || context.ActivePlanId.HasValue && context.ActivePlanId == Progress.PlanId) &&
-        task.Version == version && Active.GetValueOrDefault(controller) == this &&
+        task.Version == version &&
         (Navigating(task.Motion) ? StationValid : task.Goal?.ItemId is not { } id || LiveItem(id));
 
     private bool Claim(Stamp stamp)
     {
         if (!CanWrite || stamp.Current) return false;
+        // HumanAIController clears held input on its next Update. When we take that
+        // step instead, retire only the keys pressed by its immediately preceding update.
+        if (stamp.Previous && stamp.Generation == 0 && controller is HumanAIController)
+        {
+            if (Navigating(task.Motion) && actor.IsClimbing && stamp.NativeLadder is { } ladder &&
+                actor.SelectedSecondaryItem == ladder && LiveItem(ladder.ID) && TrackedItem(ladder.ID) == ladder)
+                selected = ladder;
+            if (stamp.NativeAim) ReleaseKey(InputType.Aim);
+            if (stamp.NativeShoot) ReleaseKey(InputType.Shoot);
+            if (stamp.NativeUse) ReleaseKey(InputType.Use);
+        }
+        stamp.NativeAim = stamp.NativeShoot = stamp.NativeUse = false;
+        stamp.NativeLadder = null;
         stamp.Round = context.RoundId;
         stamp.Step = preparedStep;
         stamp.Generation = generation;
         stamp.Driven = false;
+        owner = ControlOwner.Framework;
         return true;
     }
 
@@ -171,6 +188,8 @@ public sealed partial class CharacterAgent
         var anim = actor.AnimController;
         Trace($"step={AgentRuntime.Registry.Step} group={context.GroupId} binding={context.Id} episode={context.EpisodeId} " +
             $"actor={actor.ID} plan={context.ActivePlanId} station={Progress.Station} lease={Progress.ReservationVersion} " +
+            $"epoch={epoch} owner={owner} source={source} seq={requestFeedback.Sequence} target={requestFeedback.TargetId} deadline={requestFeedback.Deadline} " +
+            $"attempt={requestFeedback.LastAttemptStep} executed={requestFeedback.LastExecutedStep} aim={combatAim} shoot={combatShoot} result={requestFeedback.Status} conflict={requestFeedback.Reason} " +
             $"generation={Progress.Generation} request={Progress.Request} node={Progress.Node} object={Progress.ObjectId} " +
             $"passage={Progress.PassageId} state={Progress.State} writer={stage} vanilla={stage == "vanilla"} " +
             $"motion={intent.Motion} move={anim.TargetMovement} crouch={(anim as HumanoidAnimController)?.Crouching} " +
@@ -200,9 +219,11 @@ public sealed partial class CharacterAgent
                     a.actor.SetInput(InputType.Crouch, false, a.intent.Crouch);
                     a.ownsCrouch = a.intent.Crouch;
                 }
+                if (!a.CanWrite) return;
                 a.Interact();
+                if (!a.CanWrite) return;
                 a.PrepareCombat(__0);
-                a.RecordCombat();
+                if (a.CanWrite) a.RecordCombat();
                 a.LogWrite("input");
             }
             catch (Exception ex) { a.FailControl(ex); }
@@ -233,19 +254,45 @@ public sealed partial class CharacterAgent
 
         private static void Dispatch(AIController ai, float dt)
         {
-            if (!Active.TryGetValue(ai, out var a))
-            {
-                if (!Writes.TryGetValue(ai, out var last) || !last.Current) ai.Update(dt);
-                return;
-            }
+            if (!AgentRuntime.IsRunning) { ai.Update(dt); return; }
             var stamp = Writes.GetOrCreateValue(ai);
-            if (!stamp.Current && !a.Claim(stamp))
+            Active.TryGetValue(ai, out var a);
+            if (!stamp.Current)
             {
-                ai.Update(dt);
-                if (a.yieldedEnemy != null) a.RecordCombat();
-                a.LogWrite("vanilla");
-                return;
+                if (a == null || !a.Claim(stamp))
+                {
+                    // Mark before invoking native code. Its callbacks can replace the binding.
+                    var character = a?.actor;
+                    bool capture = character != null && ai is HumanAIController && a!.Owns && AgentRuntime.Registry.Authority();
+                    bool previous = stamp.Previous && stamp.Generation == 0;
+                    bool aim = capture && (previous && stamp.NativeAim || !character!.IsKeyDown(InputType.Aim));
+                    bool shoot = capture && (previous && stamp.NativeShoot || !character!.IsKeyDown(InputType.Shoot));
+                    bool use = capture && (previous && stamp.NativeUse || !character!.IsKeyDown(InputType.Use));
+                    stamp.NativeAim = stamp.NativeShoot = stamp.NativeUse = false;
+                    stamp.NativeLadder = null;
+                    stamp.Round = AgentRuntime.Metrics.RoundId;
+                    stamp.Step = AgentRuntime.Registry.Step;
+                    stamp.Generation = 0;
+                    stamp.Driven = true;
+                    ai.Update(dt);
+                    if (a != null && Active.GetValueOrDefault(ai) == a)
+                    {
+                        if (capture && a.Owns && AgentRuntime.Registry.Authority())
+                        {
+                            if (a.actor.IsClimbing) stamp.NativeLadder = a.actor.SelectedSecondaryItem;
+                            stamp.NativeAim = aim && a.actor.IsKeyDown(InputType.Aim);
+                            stamp.NativeShoot = shoot && a.actor.IsKeyDown(InputType.Shoot);
+                            stamp.NativeUse = use && a.actor.IsKeyDown(InputType.Use);
+                        }
+                        if (a.yieldedEnemy != null) a.RecordCombat();
+                        a.LogWrite("vanilla");
+                    }
+                    return;
+                }
+                if (a.source == CombatSource.Vanilla || a.ledger.Active)
+                    a.PublishCombat(CombatStatus.Deferred, CombatReason.MissingInputPhase);
             }
+            if (a == null) return;
             if (stamp.Driven || stamp.Generation != a.generation || !a.CanWrite) return;
             stamp.Driven = true;
             try
@@ -257,7 +304,7 @@ public sealed partial class CharacterAgent
                     return;
                 }
                 a.Drive(dt);
-                if (a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
+                if (a.CanWrite && a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
                 a.ready = false;
                 a.LogWrite("AAF");
             }

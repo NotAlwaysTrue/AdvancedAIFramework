@@ -2,9 +2,15 @@
 
 A group is a scheduling unit for agents that must decide together. A master observes shared state on the simulation thread. A background `IGroupPolicy` receives one [immutable snapshot](../CsProjectSource/SharedProject/SharedSource/API/GroupContracts.cs) with every running member. The members keep their own target bindings, receive one action each and perform any continuous work through `ISimulationAgent`.
 
+## Return a station
+
+In the template, call `master.SetOrder(bindingId, ControlOrder.Return)` to release the station on arrival. The master checks the complete movement, epoch and resource token against the frozen observation. A Return uses an empty Stop with its arrival condition and no lease. The station becomes available to the next observation after commit. Other valid leases keep their token. A returned member continues sending empty Keep actions until `ControlOrder.Retake` makes it eligible again. Template team commands authorize movement and handoff only.
+
+The runtime passes the shortened plan expiry to each character. A committed transition can survive later member checks without authorizing its old epoch in a new plan. RequireAll invalidates the plan together. Independent recovery follows dependencies and shared resources. A lost optional combat target ends that request independently of station ownership.
+
 ## Create a team
 
-This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [2.0.0 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
+This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [2.0.1-e.8 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
 
 ```csharp
 using AdvancedAIFramework.API;
@@ -17,7 +23,7 @@ namespace AAFExample;
 static class CrewTeam
 {
     public static BindError TryStart(string owner, AICharacter[] crew, Vector2 point,
-        TeamReservations reservations, out IAgentGroupHandle<Snapshot, Intent>? team)
+        TeamReservations reservations, out IAgentGroupHandle<ControlSnapshot, ControlIntent>? team)
     {
         var master = new MasterAgent([new TeamTask("station", point)], reservations);
         var options = new GroupOptions
