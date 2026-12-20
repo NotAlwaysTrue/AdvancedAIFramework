@@ -10,7 +10,7 @@ public enum CombatStatus { Disabled, Accepted, Watching, Deferred, Executed, End
 public enum CombatReason
 {
     None, Conflict, OccupiedReach, InvalidTarget, Expired, Replaced, Cancelled, Unauthorized, Unsupported,
-    MissingInputPhase, Fault, NoWeapon, Occluded, Completed, Unconfirmed, Replay, InvalidPayload
+    MissingInputPhase, Fault, NoWeapon, Occluded, Completed, Unconfirmed, Replay, InvalidPayload, Equipping
 }
 public enum ControlReason { None, Aborted, Arrived, Retaken, Displaced, InvalidRoute }
 

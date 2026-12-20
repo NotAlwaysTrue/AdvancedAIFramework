@@ -6,7 +6,7 @@ Add the package to your BaroPlugin project's `CsProjectSource/References.props`.
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[2.0.1-e.8]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[2.0.0-e.9]" PrivateAssets="all" />
 </ItemGroup>
 ```
 

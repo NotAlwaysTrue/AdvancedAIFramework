@@ -45,6 +45,22 @@ The scripts propagate the selected loopback port to the client.
 
 Use the standard build for these additional modes before compiling the qualification probes.
 
+### Weapon selection and attack checks
+
+Run `& "$trial/Compat.ps1" -Mode weapons` for the editor-only weapon checks. One stationary binding uses a fresh kit for each case. The probe fixes weapons and mechanical skills, disables target movement and restores health between cases. Expect eight successful RESULT records and DONE weapons. Empty and blocked revolvers must not fire. Dual revolvers must spend a single round on Once, repeated fire must spend two, and a revolver paired with a knife must shoot to the left without swinging. A cancelled coil rifle must retain its spear after charging starts. A completed charge must spend it once. The welding tool must use fuel over multiple steps. Review target health loss separately from activation counts. Every case checks the bystander's health and release of aim and shoot.
+
+Run `& "$trial/Compat.ps1" -Mode inventory` for 25 editor cases. A stored priority 99 coil rifle scores 44 and must replace a ready 40 rifle but leave a ready 45 rifle equipped. With a simulated 1.5-second residual cooldown it scores 36 and must replace a 34 rifle but leave a 40 rifle equipped. The probe checks draw-to-shot times for cooldowns of 0, 0.5, 1 and 1.5 seconds plus 0.25 seconds of charge. At zero cooldown the 0.15-second equip rotation still brings the estimate to 0.4 seconds. The priority 70 test revolver should beat 49 but lose to 51.
+
+Compare an empty versus full charge on the same held gun, two stored rifles, and dual revolvers with a test charge time of 0.25 or 0.5 seconds on the right. PRECHARGE records the native timer before the request. DRAW records simulation seconds from the equip event to first confirmed use.
+
+Check that a stored rifle replaces dual revolvers and an equipped two-handed rifle, a single-hand swap preserves the other hand, a score tie keeps the equipped gun, and a higher empty gun is skipped. The probe also covers empty hands, a gun in a backpack, insufficient stow space, dual ready revolvers and stored blade and tool subclasses. Verify the expected hand item, retained inventory, ammunition or fuel, damage and zero attempts on the equip step.
+
+Run `& "$trial/Compat.ps1" -Mode subclasses` for eight editor cases with plugin components. The probe clones the item XML in memory and replaces the weapon component. It checks that base-type lookup returns the sole derived component. The blade, gun and torch overrides count calls to native Use. Check for damage, ammunition, fuel, blocked shots, charging and cancellation. A loaded vanilla paint sprayer is a negative control.
+
+Run `& "$trial/Compat.ps1" -Mode vce` with the built sibling Vanilla_Components_Expanded mod for three additional editor cases. The probe uses the mod's actual SwitchableRangedWeapon and BackpackFedWeapon components on test revolvers. AMMO records the base and derived projectile queries separately. Verify one ordinary shot, one shot fed solely from the equipped backpack, and no attempt when the selected ammunition type is unavailable.
+
+### Other modes
+
 ~~~powershell
 foreach ($mode in 'terrain','handoff','station') {
     & "$trial/Compat.ps1" -Mode $mode

@@ -58,7 +58,9 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     float time;
     string mode;
     TrialSequence control;
-    bool ControlledTrial => TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
+    WeaponTrial weapons;
+    bool WeaponMode => mode is "inventory" or "weapons" or "subclasses" or "vce";
+    bool ControlledTrial => WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");
     static void Act(AIObjectiveCombat __instance)
@@ -84,6 +86,9 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     public void Init()
     {
         Log("INIT");
+        if (File.ReadAllText("mode.txt").Trim() is "subclasses" or "inventory")
+            PluginServiceProvider.GetService<IItemComponentRegistrar>().RegisterItemComponents(
+                typeof(TrialBlade), typeof(TrialGun), typeof(TrialTorch));
         patch.Patch(AccessTools.Method(typeof(AIObjectiveCombat),"Act"),postfix:new HarmonyMethod(typeof(Probe),"Act"));
         patch.Patch(AccessTools.Method(typeof(HumanAIController),"Update"),prefix:new HarmonyMethod(typeof(Probe),"Updated"));
     }
@@ -131,10 +136,10 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
         if(stage<0)return;
         try
         {
-            if(control!=null)
+            if(control!=null || weapons!=null)
             {
                 if(GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
-                if(control.Tick()) stage=-1;
+                if(weapons?.Tick() ?? control.Tick()) stage=-1;
                 else if(time>190) throw new Exception("Simulation stalled");
                 return;
             }
@@ -172,12 +177,17 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                         observer.TeleportTo(origin+new Vector2(-400,110));
                         Log($"OBSERVER id={observer.ID} spawn={spawn} pos={observer.WorldPosition-origin}");
                     }
-                    if (crew.Length == 2 && mode is ("melee" or "directed" or "swap" or "crossing"))
+                    if (crew.Length == 2 && (WeaponMode || mode is "melee" or "directed" or "swap" or "crossing"))
                     {
                         var bot = Character.Create(crew[0].SpeciesName,origin+new Vector2(-150,110),
                             "third-bot",createNetworkEvent:false,spawnInitialItems:false);
                         crew = [..crew,(AICharacter)bot];
                         Log($"THIRD actor={bot.ID}");
+                    }
+                    if (WeaponMode)
+                    {
+                        weapons = new(crew, origin + new Vector2(0, 366), Log, mode);
+                        return;
                     }
                     control = new(mode, Log);
                     control.Start(crew, origin);

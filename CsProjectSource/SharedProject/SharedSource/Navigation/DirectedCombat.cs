@@ -1,7 +1,10 @@
 using AdvancedAIFramework.API;
 using Barotrauma;
 using Barotrauma.Items.Components;
+using FarseerPhysics;
 using Microsoft.Xna.Framework;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace AdvancedAIFramework.Navigation;
 
@@ -111,6 +114,9 @@ public sealed partial class CharacterAgent
             {
                 combatAim = actor.IsKeyDown(InputType.Aim);
                 combatShoot = actor.IsKeyDown(InputType.Shoot);
+                // Character.Control runs after this prefix and forwards a held trigger to
+                // EVERY shootable item. Keep the queued input, but do not fire again.
+                if (policy && combatShoot) ReleaseKey(InputType.Shoot);
                 if (!CanWrite || (policy ? policyFault : vanillaFault)) ReleaseCombatInputs();
             }
         }
@@ -131,7 +137,237 @@ public sealed partial class CharacterAgent
         return offset.LengthSquared() <= clearance * clearance;
     }
 
-    // Only the held melee component may act. No native orders, inventory search or chase objective.
+    internal readonly record struct MeleeOption(float Reach, float Priority, float Cooldown, bool RequiresAim, float Windup)
+    {
+        internal bool CanAim(float distanceSquared, bool closing)
+        {
+            float range = closing ? Reach + 60f : Reach;
+            return distanceSquared <= range * range;
+        }
+
+        internal bool CanReplace(float distanceSquared, WeaponRank? best) =>
+            distanceSquared <= Reach * Reach && Cooldown <= 0 && (!RequiresAim || Windup >= MathHelper.PiOver4) &&
+            new WeaponRank(Priority).Beats(best);
+    }
+
+    private bool SwingBlocked(Character enemy, float reach, bool closing)
+    {
+        // A second body may intercept the swing. Check each candidate's own arc.
+        foreach (var other in Character.CharacterList)
+        {
+            if (other == actor || other == enemy || other.Removed || other.IsDead || !VisibleNow(other)) continue;
+            if (OccupiedReach(actor.WorldPosition, enemy.WorldPosition, other.WorldPosition, reach) ||
+                (!closing || other.AnimController.Collider.LinearVelocity.LengthSquared() > .25f) &&
+                Vector2.DistanceSquared(actor.WorldPosition, other.WorldPosition) <= (reach + 48) * (reach + 48))
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool Aligned(Vector2 toTarget, Vector2 forward)
+    {
+        // Limit both angular error while turning and lateral error at long range.
+        float along = Vector2.Dot(toTarget, forward);
+        float miss = MathF.Abs(toTarget.X * forward.Y - toTarget.Y * forward.X);
+        return along > 0 && miss <= Math.Min(25f, along * .25f);
+    }
+
+    private CombatReason CheckFireLine(ItemComponent weapon, Character enemy)
+    {
+        var item = weapon.Item;
+        var muzzle = item.SimPosition;
+        float angle = item.body.TransformedRotation;
+        if (weapon is RangedWeapon gun)
+            muzzle += gun.TransformedBarrelPos;
+        else if (weapon is RepairTool tool)
+        {
+            muzzle += ConvertUnits.ToSimUnits(tool.TransformedBarrelPos);
+            angle += MathHelper.ToRadians(tool.BarrelRotation);
+        }
+        var target = Submarine.GetRelativeSimPosition(item, enemy);
+        var delta = ConvertUnits.ToDisplayUnits(target - muzzle);
+        var forward = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+        if (!Aligned(delta, forward) || weapon is RepairTool beam && delta.LengthSquared() > beam.Range * beam.Range)
+            return CombatReason.Conflict;
+
+        var start = actor.AnimController.AimSourceSimPos;
+        var end = muzzle + forward * Vector2.Dot(target - muzzle, forward);
+        // Check the physical barrel and the projected shot, not just eye visibility.
+        var obstruction = CheckSegment(start, muzzle, enemy);
+        return obstruction != CombatReason.None ? obstruction : CheckSegment(muzzle, end, enemy);
+    }
+
+    private CombatReason CheckSegment(Vector2 start, Vector2 end, Character enemy)
+    {
+        if (Submarine.CheckVisibility(start, end) != null) return CombatReason.Occluded;
+        foreach (var body in Submarine.PickBodies(start, end, actor.AnimController.LimbBodies,
+                     Physics.CollisionCharacter, allowInsideFixture: true))
+            if (body.UserData is Limb limb && limb.character != enemy && limb.character != actor)
+                return CombatReason.OccupiedReach;
+        return CombatReason.None;
+    }
+
+    private static bool NeedsCharge(ItemComponent weapon) =>
+        weapon is RangedWeapon gun && gun.CurrentChargeTime < gun.MaxChargeTime;
+
+    // FindProjectile is nonvirtual. A derived gun can hide it to select an ammo
+    // slot or feed from an equipped pack. Cache the bound query for the gun's lifetime.
+    private static readonly ConditionalWeakTable<RangedWeapon, Func<bool, Projectile?>> ProjectileQueries = new();
+
+    private static Projectile? SelectedProjectile(RangedWeapon gun)
+    {
+        if (gun.GetType() == typeof(RangedWeapon)) return gun.FindProjectile(triggerOnUseOnContainers: false);
+        var find = ProjectileQueries.GetValue(gun, static instance =>
+        {
+            var method = instance.GetType().GetMethod(nameof(RangedWeapon.FindProjectile), 0,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.ExactBinding, null, [typeof(bool)], null);
+            if (method != null && typeof(Projectile).IsAssignableFrom(method.ReturnType))
+                return method.CreateDelegate<Func<bool, Projectile?>>(instance);
+            return instance.FindProjectile;
+        });
+        return find(false);
+    }
+
+    internal readonly record struct WeaponRank(float Priority, float DelaySeconds = 0)
+    {
+        // One second of preparation halves a positive rating. Never reward a
+        // longer wait on a modded weapon with a non-positive rating.
+        internal float Score => Priority > 0 ? Priority / (1f + DelaySeconds) : Priority;
+
+        internal bool Beats(WeaponRank? other) => other is not { } current || Score > current.Score;
+
+        // Native Equip raises the existing timer to a minimum, not by an additive delay.
+        internal static float Cooldown(float timer, float reload, bool stored) =>
+            Math.Max(timer, stored ? Math.Min(reload, 1f) : 0f);
+
+        // Barrel rotation runs alongside cooldown. Charging starts only once
+        // both have cleared, and any existing charge decays while waiting.
+        internal static float GunDelay(float cooldown, float maximum, float current, float rotation = 0)
+        {
+            float wait = Math.Max(cooldown, rotation);
+            return wait + Math.Max(0f, maximum - Math.Max(0f, current - wait));
+        }
+
+        private static float RotationRemaining(Item item, bool stored)
+        {
+            var hold = item.GetComponent<Holdable>();
+            if (hold == null || hold.EquipRotationDegrees == 0) return 0f;
+            return Math.Max(0f, hold.EquipRotationDuration - (stored ? 0f : hold.equipRotationTimer));
+        }
+
+        internal static float SwingDelay(float cooldown, bool requiresAim, float windup) =>
+            cooldown + (requiresAim ? Math.Max(0f, MathHelper.PiOver4 - windup) / 3f : 0f);
+
+        internal static WeaponRank Of(ItemComponent weapon, bool stored = false) =>
+            new(weapon.CombatPriority, weapon switch
+            {
+                RangedWeapon gun => GunDelay(Cooldown(gun.ReloadTimer, gun.Reload, stored),
+                    gun.MaxChargeTime, gun.CurrentChargeTime, RotationRemaining(gun.Item, stored)),
+                RepairTool tool => RotationRemaining(tool.Item, stored),
+                MeleeWeapon melee => SwingDelay(Cooldown(melee.reloadTimer, melee.Reload, stored),
+                    melee.Item.RequireAimToUse, stored || melee.reloadTimer > 0 ? 0f : melee.hitPos),
+                _ => 0f
+            });
+    }
+
+    private bool Loaded(RangedWeapon gun) => gun.ProjectileCount > 0 && gun.HasRequiredContainedItems(actor, false) &&
+        SelectedProjectile(gun) is { Item.Condition: > 0 };
+
+    private bool UsableTool(RepairTool tool) =>
+        tool is { CombatPriority: > 0, Range: > 0, DisallowUsingByCharacters: false } &&
+        (tool.UsableIn == RepairTool.UseEnvironment.Both ||
+         tool.UsableIn == (tool.Item.InWater ? RepairTool.UseEnvironment.Water : RepairTool.UseEnvironment.Air)) &&
+        !tool.IsEmpty(actor);
+
+    private const float GunRange = 1000f;
+    private static float SwingReach(MeleeWeapon melee) => Math.Clamp(melee.Range, 60f, 150f);
+
+    private (ItemComponent? Weapon, bool Aim, CombatReason Reason, InvSlotType Equip) SelectWeapon(Character enemy, Vector2 delta)
+    {
+        float distanceSquared = delta.LengthSquared();
+        bool closing = intent.Motion == Motion.Walk && Vector2.Dot(intent.Direction, delta) > 0;
+        bool facing = Math.Abs(delta.X) <= 10 || Math.Sign(delta.X) == actor.AnimController.Dir;
+        bool aim = false, swinging = false;
+        var reason = CombatReason.NoWeapon;
+        ItemComponent? weapon = null;
+        WeaponRank? rightRank = null, leftRank = null, readyRank = null;
+        var inventory = actor.Inventory;
+        if (inventory == null) return (null, false, CombatReason.NoWeapon, InvSlotType.None);
+        var right = inventory.GetItemInLimbSlot(InvSlotType.RightHand);
+        var left = inventory.GetItemInLimbSlot(InvSlotType.LeftHand);
+        ConsiderHand(right);
+        if (left != right) ConsiderHand(left);
+        if (swinging) return (null, aim, CombatReason.Conflict, InvSlotType.None);
+
+        var upgrade = FindUpgrade(enemy, delta, closing, right, left, rightRank, leftRank);
+        if (upgrade.Weapon != null) return (upgrade.Weapon, true, CombatReason.None, upgrade.Slot);
+        return (weapon, aim, reason, InvSlotType.None);
+
+        // Keep a usable equipped weapon through its own equip delay. The other
+        // hand can still attack first, without a cycle of unequipping and rearming.
+        void Retain(ItemComponent component, WeaponRank rank)
+        {
+            if (component.Item == right && rank.Beats(rightRank)) rightRank = rank;
+            if (component.Item == left && rank.Beats(leftRank)) leftRank = rank;
+        }
+
+        void ConsiderHand(Item? item)
+        {
+            if (item == null) return;
+            var melee = item.GetComponent<MeleeWeapon>();
+            swinging |= melee is { hitting: true };
+            if (item.Condition <= 0 || item.body == null) return;
+            if (melee != null && (!melee.DisableWhenRangedWeaponEquipped ||
+                right?.GetComponent<RangedWeapon>() == null && left?.GetComponent<RangedWeapon>() == null) &&
+                melee.HasRequiredContainedItems(actor, false))
+            {
+                if (reason == CombatReason.NoWeapon) reason = CombatReason.Conflict;
+                var option = new MeleeOption(SwingReach(melee), melee.CombatPriority,
+                    melee.reloadTimer, item.RequireAimToUse, melee.hitPos);
+                aim |= option.CanAim(distanceSquared, closing);
+                if (distanceSquared <= option.Reach * option.Reach)
+                {
+                    if (SwingBlocked(enemy, option.Reach, closing)) reason = CombatReason.OccupiedReach;
+                    else
+                    {
+                        var rank = WeaponRank.Of(melee);
+                        Retain(melee, rank);
+                        if (facing && !swinging && option.CanReplace(distanceSquared, readyRank))
+                        {
+                            weapon = melee;
+                            readyRank = rank;
+                        }
+                    }
+                }
+            }
+            if (item.GetComponent<RangedWeapon>() is { } gun && Loaded(gun))
+                ConsiderFirearmOrTool(gun, GunRange, gun.ReloadTimer);
+            if (item.GetComponent<RepairTool>() is { } tool && UsableTool(tool))
+                ConsiderFirearmOrTool(tool, tool.CalculateReach(actor), 0);
+        }
+
+        void ConsiderFirearmOrTool(ItemComponent candidate, float reach, float cooldown)
+        {
+            if (reason == CombatReason.NoWeapon) reason = CombatReason.Conflict;
+            if (distanceSquared > reach * reach) return;
+            aim = true;
+            var rank = WeaponRank.Of(candidate);
+            if (WithinBarrelReach(candidate, distanceSquared)) Retain(candidate, rank);
+            if (!facing || swinging || cooldown > 0 || !rank.Beats(readyRank)) return;
+            var blocked = CheckFireLine(candidate, enemy);
+            if (blocked != CombatReason.None)
+            {
+                if (blocked != CombatReason.Conflict) reason = blocked;
+                return;
+            }
+            // An aligned gun can begin charging now. Compare it directly with
+            // the other hand, even if that hand could shoot immediately.
+            weapon = candidate;
+            readyRank = rank;
+            Retain(candidate, rank);
+        }
+    }
+
     private void Engage(HumanAIController human, float dt)
     {
         var request = ledger.Last;
@@ -143,51 +379,38 @@ public sealed partial class CharacterAgent
         { PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget); return; }
         if (actor.BothHandsDisabled || !actor.CanAim || !actor.CanInteract)
         { PublishCombat(CombatStatus.Deferred, CombatReason.Conflict); return; }
-        MeleeWeapon? weapon = null;
-        foreach (var item in actor.HeldItems)
-        {
-            if (item.Condition > 0 && item.GetComponent<MeleeWeapon>() is { } melee)
-            { weapon = melee; break; }
-        }
-        if (weapon == null) { PublishCombat(CombatStatus.Deferred, CombatReason.NoWeapon); return; }
         var delta = enemy.WorldPosition - actor.WorldPosition;
-        float reach = Math.Clamp(weapon.Range, 60f, 150f);
-        // Begin the wind-up while closing on the target, without extending strike range.
-        // Waiting for contact before raising a knife can put the target behind a walking actor.
-        bool closing = intent.Motion == Motion.Walk && Vector2.Dot(intent.Direction, delta) > 0;
-        float aimRange = closing ? reach + 60f : reach;
-        if (delta.LengthSquared() > aimRange * aimRange)
-        { PublishCombat(CombatStatus.Deferred, CombatReason.Conflict); return; }
-        if (!CanWrite || !ledger.Active || context.SimulationTime >= ledger.Deadline || Resolve(request.Target) != enemy) return;
+        var (weapon, aim, reason, equip) = SelectWeapon(enemy, delta);
+        if (!aim) { PublishCombat(CombatStatus.Deferred, reason); return; }
+        if (!CanWrite || !ledger.Active || ledger.Last != request || context.SimulationTime >= ledger.Deadline || Resolve(request.Target) != enemy) return;
+        if (equip != InvSlotType.None && weapon != null)
+        {
+            bool equipped = EquipWeapon(weapon.Item, equip);
+            if (CanWrite && ledger.Active && ledger.Last == request)
+                PublishCombat(CombatStatus.Deferred, equipped ? CombatReason.Equipping : CombatReason.Conflict);
+            return;
+        }
         actor.CursorPosition = actor.Position + delta;
         actor.SetInput(InputType.Aim, false, true);
         combatAim = true;
-        if (delta.LengthSquared() > reach * reach || weapon.reloadTimer > 0 || weapon.hitting || weapon.Item.RequireAimToUse && weapon.hitPos < MathHelper.PiOver4 ||
-            Math.Abs(delta.X) > 10 && Math.Sign(delta.X) != actor.AnimController.Dir)
-        { PublishCombat(CombatStatus.Deferred, CombatReason.Conflict); return; }
-        // A swing is a physics action. A second body can intercept it even when the
-        // cursor points directly at the authorized target. Leave room for the wind-up.
-        foreach (var other in Character.CharacterList)
-        {
-            if (other == actor || other == enemy || other.Removed || other.IsDead || !VisibleNow(other)) continue;
-            if (OccupiedReach(actor.WorldPosition, enemy.WorldPosition, other.WorldPosition, reach) ||
-                (!closing || other.AnimController.Collider.LinearVelocity.LengthSquared() > .25f) &&
-                Vector2.DistanceSquared(actor.WorldPosition, other.WorldPosition) <= (reach + 48) * (reach + 48))
-            {
-                PublishCombat(CombatStatus.Deferred, CombatReason.OccupiedReach);
-                return;
-            }
-        }
-        if (!CanWrite || Resolve(request.Target) != enemy || !ledger.Begin(context.SimulationStep, context.SimulationTime)) return;
-        actor.SetInput(InputType.Shoot, false, true);
-        combatShoot = true;
-        // MeleeWeapon.Use returns false even when it starts the physics swing.
-        // hitting was false immediately above. This transition proves the swing, not a hit.
+        if (weapon == null) { PublishCombat(CombatStatus.Deferred, reason); return; }
         if (!CanWrite || !ledger.Active || ledger.Last != request || Resolve(request.Target) != enemy ||
             context.SimulationTime >= ledger.Deadline) return;
-        weapon.Item.UseItemComponent(weapon, dt, actor);
+        // Below MaxChargeTime native Use only requests another charge tick.
+        // Reserve the single attempt for the actual trigger after warm-up.
+        bool charging = NeedsCharge(weapon);
+        if (!charging && !ledger.Begin(context.SimulationStep, context.SimulationTime)) return;
+        actor.SetInput(InputType.Shoot, false, true);
+        combatShoot = true;
+        bool used = weapon.Item.UseItemComponent(weapon, dt, actor);
         if (!CanWrite || !ledger.Active || ledger.Last != request) return;
-        bool used = weapon.hitting;
+        if (charging)
+        {
+            PublishCombat(CombatStatus.Watching);
+            return;
+        }
+        // MeleeWeapon.Use returns false even when it starts a physics swing.
+        if (weapon is MeleeWeapon swing) used = swing.hitting;
         if (used)
         {
             ledger.Confirm();

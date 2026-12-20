@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using AdvancedAIFramework.API;
 using AdvancedAIFramework.Navigation;
 using AdvancedAIFramework.Runtime;
+using WeaponRank = AdvancedAIFramework.Navigation.CharacterAgent.WeaponRank;
 
 static class Program
 {
@@ -379,6 +380,62 @@ static class Program
         registry.End(AgentStopReason.RoundEnded);
     }
 
+    static void MeleeSelection()
+    {
+        const float distanceSquared = 80 * 80;
+        var ready = new CharacterAgent.MeleeOption(90, 10, 0, true, MathF.PI / 4);
+        var preferred = ready with { Priority = 50 };
+        var shortWeapon = preferred with { Reach = 60 };
+        var normal = new WeaponRank(ready.Priority);
+        float draw = WeaponRank.Cooldown(0, 1.5f, stored: true);
+        var charge = new WeaponRank(99, WeaponRank.GunDelay(draw, .25f, 0));
+        Check(draw == 1 && charge.Score == 44, "equip cap plus charge");
+        Check(charge.Beats(new WeaponRank(40)) && !charge.Beats(new WeaponRank(45)), "priority offsets charge delay");
+        Check(!charge.Beats(new WeaponRank(44)) && !normal.Beats(normal), "keep equipped score ties");
+        Check(!ready.CanReplace(distanceSquared, charge) && preferred.CanReplace(distanceSquared, charge),
+            "compare ready melee against adjusted gun score");
+        Check(WeaponRank.Cooldown(.25f, .5f, stored: true) == .5f, "equip overlaps remaining cooldown");
+        Check(WeaponRank.Cooldown(1.5f, 2, stored: true) == 1.5f, "preserve longer cooldown");
+        Check(WeaponRank.Cooldown(.125f, 2, stored: false) == .125f, "no second draw in hand");
+        Check(WeaponRank.GunDelay(0, 1, .75f) == .25f, "count remaining charge");
+        Check(WeaponRank.GunDelay(.5f, 1, .75f) == 1.25f, "charge decays during cooldown");
+        Check(WeaponRank.GunDelay(.5f, 1, .25f) == 1.5f, "charge cannot decay below zero");
+        Check(WeaponRank.GunDelay(0, 1, 1) == 0, "full charge has no penalty");
+        Check(WeaponRank.GunDelay(0, .25f, 0, .15f) == .4f, "zero reload still needs barrel rotation");
+        Check(WeaponRank.GunDelay(.5f, .25f, 0, .15f) == .75f, "rotation overlaps cooldown");
+        Check(WeaponRank.GunDelay(.5f, .25f, 0, .75f) == 1, "long rotation controls start of charge");
+        Check(WeaponRank.SwingDelay(0, true, MathF.PI / 8) == MathF.PI / 24, "remaining wind-up");
+        Check(WeaponRank.SwingDelay(.5f, false, 0) == .5f, "instant swing after cooldown");
+        Check(!new WeaponRank(-5, 1).Beats(new WeaponRank(-5)), "delay cannot improve negative priority");
+        Check(ready.CanReplace(distanceSquared, null), "first ready weapon");
+        Check(preferred.CanReplace(distanceSquared, normal), "second hand wins on priority");
+        Check(!ready.CanReplace(distanceSquared, new WeaponRank(preferred.Priority)), "higher priority retained");
+        Check(!ready.CanReplace(distanceSquared, normal), "equal priority keeps hand order");
+        Check(!(preferred with { Cooldown = .01f }).CanReplace(distanceSquared, normal), "do not wait for cooldown");
+        Check(!(preferred with { Windup = .7f }).CanReplace(distanceSquared, normal), "do not wait for wind-up");
+        Check((preferred with { RequiresAim = false, Windup = 0 }).CanReplace(distanceSquared, normal),
+            "instant weapon needs no wind-up");
+        Check(!shortWeapon.CanAim(distanceSquared, false) && shortWeapon.CanAim(distanceSquared, true),
+            "wind up while approaching");
+        Check(!shortWeapon.CanReplace(distanceSquared, normal), "early aim does not extend reach");
+        Check(shortWeapon.CanReplace(60 * 60, normal), "recheck priority at contact");
+        Check(CharacterAgent.OccupiedReach(default, new(50, 0), new(0, 120), ready.Reach) &&
+            !CharacterAgent.OccupiedReach(default, new(50, 0), new(0, 120), shortWeapon.Reach),
+            "shorter swing can clear a bystander");
+    }
+
+    static void AimAlignment()
+    {
+        var right = Microsoft.Xna.Framework.Vector2.UnitX;
+        Check(CharacterAgent.Aligned(new(200, 0), right), "forward shot");
+        Check(CharacterAgent.Aligned(new(-200, 0), -right), "left-facing shot");
+        Check(!CharacterAgent.Aligned(new(-10, 0), right), "muzzle past target");
+        Check(!CharacterAgent.Aligned(default, right), "no direction at muzzle");
+        Check(!CharacterAgent.Aligned(new(40, 15), right), "turn before close shot");
+        Check(CharacterAgent.Aligned(new(100, 25), right), "aim boundary");
+        Check(!CharacterAgent.Aligned(new(900, 26), right), "limit lateral miss at range");
+    }
+
     static void Control()
     {
         var stop = new Intent(1, Motion.Stop, default);
@@ -430,6 +487,8 @@ static class Program
 
     static void Main()
     {
+        MeleeSelection();
+        AimAlignment();
         Control();
         History();
         Faults();

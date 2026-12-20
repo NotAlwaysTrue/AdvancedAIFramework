@@ -1,4 +1,4 @@
-param([ValidateSet('station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
+param([ValidateSet('station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
 $ErrorActionPreference='Stop'
 $game=(Resolve-Path "$PSScriptRoot/Game").Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
@@ -8,6 +8,7 @@ $tag="$Mode-$(Get-Date -Format yyyyMMdd-HHmmss)"
 $mods=Join-Path $game LocalMods
 $probe="$mods/CombatTrial"
 $names=@('AdvancedAIFramework')
+if ($Mode -eq 'vce') { $names=@('Vanilla_Components_Expanded')+$names }
 if($Pfo){$names=@('PathFindingOverhaul')+$names}
 if ($Legacy) {
  $core=Join-Path $mods 'PathFindingOverhaul/bin/Windows/Client/PathFindingOverhaul.Core.dll'
@@ -24,7 +25,9 @@ foreach($name in $names){
  if(!$Legacy -or $name -eq "AdvancedAIFramework"){Copy-Item "$base/bin/Windows/Server/*.dll" "$mods/$name/bin/Windows/Server" -Force}
  Copy-Item "$base/filelist.xml","$base/PluginInfo.xml" "$mods/$name" -Force
  Copy-Item "$base/bin/Windows/Client/*" "$mods/$name/bin/Windows/Client" -Force
- if($name -ne 'AdvancedAIFramework'){
+ if($name -eq 'Vanilla_Components_Expanded'){
+  Copy-Item "$base/XML","$base/.Test" "$mods/$name" -Recurse -Force
+ }elseif($name -eq 'PathFindingOverhaul'){
   $null=New-Item -ItemType Directory -Force "$mods/$name/Content/Texts"
   Copy-Item "$base/Content/Texts/English.xml" "$mods/$name/Content/Texts" -Force
  }
