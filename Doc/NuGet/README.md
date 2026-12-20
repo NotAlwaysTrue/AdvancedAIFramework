@@ -14,7 +14,7 @@ NuGet imports `build/AdvancedAIFramework.ReferenceAssemblies.targets`. It uses `
 
 Install the matching AAF runtime separately, load it above your plugin and declare the dependency in `filelist.xml`. AAF uses the built-in WayPoint graph by default. Enable PathFinding Overhaul above AAF for [optional mesh navigation](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/COMPAT.md). AAF binds PFO at round start without an additional package reference.
 
-AAF 2.0.0 and PFO 2.0.0 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check NavigationServices.Current.Capabilities for Exclusions and Destruction. A successful partial path ends at a working position. Check `NavigationResult.IsPartial` before treating the path as complete.
+AAF 2.0.0 and PFO 2.0.1 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check NavigationServices.Current.Capabilities for Exclusions and Destruction. A successful partial path ends at a working position. Check `NavigationResult.IsPartial` before treating the path as complete.
 
 ```xml
 <Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" />

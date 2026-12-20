@@ -6,7 +6,7 @@ Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.0.1-e.8 and the ma
 | --- | --- | --- |
 | AAF alone | Built-in WayPoint graph | Ordinary character paths and costs, custom interpreters |
 | PFO 1.1.10, 1.1.11 or 1.1.12 | Built-in WayPoint graph | AAF bypasses legacy query and patched PathFinder entry points |
-| PFO 2.0.0 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries and passage metadata |
+| PFO 2.0.0 or 2.0.1 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries and passage metadata |
 | Third-party service | Exclusive registration | Check Provider, Capabilities and the corresponding optional interfaces |
 
 A live PFO 2 session that loses its round binding enters recovery. AAF retries after 0.1, 0.2 and 0.4 seconds, then every 0.5 seconds up to NavigationServices.RecoveryTimeoutSeconds (default 5). A timeout is terminal for that recovery attempt. Do not switch an active task to a less capable provider. Read NavigationServices.SelectionReason and Version and discard results from previous registrations, rounds, episodes, goals or grants.

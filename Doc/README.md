@@ -33,7 +33,7 @@ dotnet build MyCrew/CsProjectSource/ClientProject/WindowsClient.csproj -c Releas
 dotnet build MyCrew/CsProjectSource/ServerProject/WindowsServer.csproj -c Release "-p:RestoreAdditionalProjectSources=$feed"
 ```
 
-For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 2.0.0 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
+For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 2.0.1 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
 
 Run `mycrew_walk <characterEntityId> <horizontalDistance>` in single player or on the server. Positive distances move right and negative distances move left. The agent holds position on arrival. Use `aaf_list` to find the binding ID and `mycrew_release <bindingId>` to return control. This policy walks in a straight line. When enabled, PFO shares one session per round.
 
