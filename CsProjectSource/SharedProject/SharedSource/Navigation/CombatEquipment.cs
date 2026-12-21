@@ -34,9 +34,7 @@ public sealed partial class CharacterAgent
             Consider(item);
             // Include accessible carried storage, never pull a magazine or its
             // contents out of another weapon or undress the character.
-            if (item.OwnInventory is not { Locked: false } storage ||
-                item.GetComponent<RangedWeapon>() != null || item.GetComponent<MeleeWeapon>() != null ||
-                item.GetComponent<RepairTool>() != null || item.GetComponent<Projectile>() != null) continue;
+            if (CarriedStorage(item) is not { } storage) continue;
             foreach (var stored in storage.AllItems) Consider(stored);
         }
         return (choice, slot);
@@ -51,8 +49,12 @@ public sealed partial class CharacterAgent
                     !SwingBlocked(enemy, reach, closing)) Choose(melee);
             }
             if (item.GetComponent<RangedWeapon>() is { } gun && CanImprove(gun) &&
-                distanceSquared <= GunRange * GunRange && WithinBarrelReach(gun, distanceSquared) &&
-                Loaded(gun) && ClearLine()) Choose(gun);
+                distanceSquared <= GunRange * GunRange && WithinBarrelReach(gun, distanceSquared))
+            {
+                bool reload = !Loaded(gun);
+                if ((!reload || WeaponRank.Of(gun, stored: true, reload: true).Beats(best) && PlanReload(gun) != null)
+                    && ClearLine()) Choose(gun, reload);
+            }
             if (item.GetComponent<RepairTool>() is { } tool && CanImprove(tool) && UsableTool(tool))
             {
                 float reach = tool.CalculateReach(actor);
@@ -66,14 +68,14 @@ public sealed partial class CharacterAgent
         bool ClearLine() => clearLine ??= CheckSegment(actor.AnimController.AimSourceSimPos,
             Submarine.GetRelativeSimPosition(actor, enemy), enemy) == CombatReason.None;
 
-        void Choose(ItemComponent candidate)
+        void Choose(ItemComponent candidate, bool reload = false)
         {
             var item = candidate.Item;
             if (!item.IsInteractable(actor) || item.ParentInventory is not { } source) return;
             if (source == inventory ? actor.HasEquippedItem(item) : !actor.CanAccessInventory(source)) return;
             var target = ChooseHands(item, right, left, rightRank, leftRank);
             if (target == InvSlotType.None) return;
-            best = WeaponRank.Of(candidate, stored: true);
+            best = WeaponRank.Of(candidate, stored: true, reload);
             choice = candidate;
             slot = target;
         }

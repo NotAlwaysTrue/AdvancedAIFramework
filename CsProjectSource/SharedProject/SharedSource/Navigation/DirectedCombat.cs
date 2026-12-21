@@ -258,10 +258,10 @@ public sealed partial class CharacterAgent
         internal static float SwingDelay(float cooldown, bool requiresAim, float windup) =>
             cooldown + (requiresAim ? Math.Max(0f, MathHelper.PiOver4 - windup) / 3f : 0f);
 
-        internal static WeaponRank Of(ItemComponent weapon, bool stored = false) =>
+        internal static WeaponRank Of(ItemComponent weapon, bool stored = false, bool reload = false) =>
             new(weapon.CombatPriority, weapon switch
             {
-                RangedWeapon gun => GunDelay(Cooldown(gun.ReloadTimer, gun.Reload, stored),
+                RangedWeapon gun => GunDelay(reload ? ReloadWait(gun) : Cooldown(gun.ReloadTimer, gun.Reload, stored),
                     gun.MaxChargeTime, gun.CurrentChargeTime, RotationRemaining(gun.Item, stored)),
                 RepairTool tool => RotationRemaining(tool.Item, stored),
                 MeleeWeapon melee => SwingDelay(Cooldown(melee.reloadTimer, melee.Reload, stored),
@@ -282,7 +282,10 @@ public sealed partial class CharacterAgent
     private const float GunRange = 1000f;
     private static float SwingReach(MeleeWeapon melee) => Math.Clamp(melee.Range, 60f, 150f);
 
-    private (ItemComponent? Weapon, bool Aim, CombatReason Reason, InvSlotType Equip) SelectWeapon(Character enemy, Vector2 delta)
+    private readonly record struct WeaponChoice(ItemComponent? Weapon, bool Aim, CombatReason Reason,
+        InvSlotType Equip = InvSlotType.None, List<ReloadMove>? Reload = null);
+
+    private WeaponChoice SelectWeapon(Character enemy, Vector2 delta)
     {
         float distanceSquared = delta.LengthSquared();
         bool closing = intent.Motion == Motion.Walk && Vector2.Dot(intent.Direction, delta) > 0;
@@ -292,16 +295,21 @@ public sealed partial class CharacterAgent
         ItemComponent? weapon = null;
         WeaponRank? rightRank = null, leftRank = null, readyRank = null;
         var inventory = actor.Inventory;
-        if (inventory == null) return (null, false, CombatReason.NoWeapon, InvSlotType.None);
+        if (inventory == null) return new(null, false, CombatReason.NoWeapon);
+        WeaponChoice reload = default;
+        WeaponRank? reloadRank = null;
         var right = inventory.GetItemInLimbSlot(InvSlotType.RightHand);
         var left = inventory.GetItemInLimbSlot(InvSlotType.LeftHand);
         ConsiderHand(right);
         if (left != right) ConsiderHand(left);
-        if (swinging) return (null, aim, CombatReason.Conflict, InvSlotType.None);
+        if (swinging) return new(null, aim, CombatReason.Conflict);
 
+        bool shouldReload = reloadRank is { } candidate && candidate.Beats(rightRank) &&
+            candidate.Beats(leftRank) && candidate.Beats(readyRank);
+        if (shouldReload) Retain(reload.Weapon!, reloadRank!.Value);
         var upgrade = FindUpgrade(enemy, delta, closing, right, left, rightRank, leftRank);
-        if (upgrade.Weapon != null) return (upgrade.Weapon, true, CombatReason.None, upgrade.Slot);
-        return (weapon, aim, reason, InvSlotType.None);
+        if (upgrade.Weapon != null) return new(upgrade.Weapon, true, CombatReason.None, upgrade.Slot);
+        return shouldReload ? reload : new(weapon, aim, reason);
 
         // Keep a usable equipped weapon through its own equip delay. The other
         // hand can still attack first, without a cycle of unequipping and rearming.
@@ -340,8 +348,19 @@ public sealed partial class CharacterAgent
                     }
                 }
             }
-            if (item.GetComponent<RangedWeapon>() is { } gun && Loaded(gun))
-                ConsiderFirearmOrTool(gun, GunRange, gun.ReloadTimer);
+            if (item.GetComponent<RangedWeapon>() is { } gun)
+            {
+                if (Loaded(gun)) ConsiderFirearmOrTool(gun, GunRange, gun.ReloadTimer);
+                else if (distanceSquared <= GunRange * GunRange && WithinBarrelReach(gun, distanceSquared))
+                {
+                    var rank = WeaponRank.Of(gun, reload: true);
+                    if (rank.Beats(reloadRank) && PlanReload(gun) is { } moves)
+                    {
+                        reloadRank = rank;
+                        reload = new(gun, true, CombatReason.Reloading, Reload: moves);
+                    }
+                }
+            }
             if (item.GetComponent<RepairTool>() is { } tool && UsableTool(tool))
                 ConsiderFirearmOrTool(tool, tool.CalculateReach(actor), 0);
         }
@@ -380,7 +399,7 @@ public sealed partial class CharacterAgent
         if (actor.BothHandsDisabled || !actor.CanAim || !actor.CanInteract)
         { PublishCombat(CombatStatus.Deferred, CombatReason.Conflict); return; }
         var delta = enemy.WorldPosition - actor.WorldPosition;
-        var (weapon, aim, reason, equip) = SelectWeapon(enemy, delta);
+        var (weapon, aim, reason, equip, reload) = SelectWeapon(enemy, delta);
         if (!aim) { PublishCombat(CombatStatus.Deferred, reason); return; }
         if (!CanWrite || !ledger.Active || ledger.Last != request || context.SimulationTime >= ledger.Deadline || Resolve(request.Target) != enemy) return;
         if (equip != InvSlotType.None && weapon != null)
@@ -388,6 +407,13 @@ public sealed partial class CharacterAgent
             bool equipped = EquipWeapon(weapon.Item, equip);
             if (CanWrite && ledger.Active && ledger.Last == request)
                 PublishCombat(CombatStatus.Deferred, equipped ? CombatReason.Equipping : CombatReason.Conflict);
+            return;
+        }
+        if (reload != null && weapon is RangedWeapon gun)
+        {
+            bool loaded = ReloadGun(gun, reload);
+            if (CanWrite && ledger.Active && ledger.Last == request)
+                PublishCombat(CombatStatus.Deferred, loaded ? CombatReason.Reloading : CombatReason.Conflict);
             return;
         }
         actor.CursorPosition = actor.Position + delta;

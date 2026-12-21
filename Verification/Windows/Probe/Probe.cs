@@ -59,7 +59,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     string mode;
     TrialSequence control;
     WeaponTrial weapons;
-    bool WeaponMode => mode is "inventory" or "weapons" or "subclasses" or "vce";
+    bool WeaponMode => mode is "inventory" or "reload" or "weapons" or "subclasses" or "vce";
     bool ControlledTrial => WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");

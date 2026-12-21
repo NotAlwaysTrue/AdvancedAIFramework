@@ -31,6 +31,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
         cases = mode switch
         {
             "inventory" => InventoryCases,
+            "reload" => ReloadCases,
             "subclasses" => ["blade", "empty", "blocked", "repeat", "cancel", "charged", "tool", "sprayer"],
             "vce" => ["switchable", "backpack", "wrongammo"],
             _ => ["empty", "blocked", "dual", "repeat", "mixed", "cancel", "charged", "tool"]
@@ -59,7 +60,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
     Item Equip(string id, params string[] contents)
     {
         Item Create(string name) => new(ItemPrefab.Prefabs[name.ToIdentifier()], actor.Position, actor.Submarine);
-        var item = mode == "weapons" || id == "sprayer" ? Create(id) :
+        var item = mode is "weapons" or "reload" || id == "sprayer" ? Create(id) :
             DerivedWeapons.Create(ItemPrefab.Prefabs[id.ToIdentifier()], actor, cases[index], log);
         if (cases[index] == "backpack")
         {
@@ -99,7 +100,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
                 "blade" => -118, "tool" => 0, "mixed" => -160, _ => 160
             }, 0));
             target.SetOriginalTeamAndChangeTeam(CharacterTeamType.Team2, true);
-            weapon = mode == "inventory" ? InventoryKit(name) : name switch
+            weapon = mode == "inventory" ? InventoryKit(name) : mode == "reload" ? ReloadKit(name) : name switch
             {
                 "blade" => Equip("divingknife"),
                 "sprayer" => Equip("sprayer", "ethanol"),
@@ -148,8 +149,8 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
             executions = 0;
             warmed = swung = false;
             reason = CombatReason.None;
-            var action = name is "repeat" or "tool" ? CombatAction.Engage : CombatAction.EngageOnce;
-            command = new(new(index + 1, action, token, handle.Context.SimulationTime + (mode == "inventory" ? 2.1 : 1.6)));
+            var action = name is "repeat" or "tool" or "resupply" ? CombatAction.Engage : CombatAction.EngageOnce;
+            command = new(new(index + 1, action, token, handle.Context.SimulationTime + (mode is "inventory" or "reload" ? 2.1 : 1.6)));
         }
         if (tick >= 120)
         {
@@ -164,6 +165,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
             var e = record.Value;
             if (e.Status == CombatStatus.Faulted) throw new Exception(e.ToString());
             if (e.Status == CombatStatus.Executed) executions++;
+            if (mode == "reload") ObserveReload(name, e);
             if (mode == "inventory" && e.Status == CombatStatus.Executed && executions == 1 && equips > 0)
                 CheckDrawTime(name, handle.Context.SimulationTime - equippedAt);
             if (mode == "inventory" && e.Reason == CombatReason.Equipping)
@@ -176,14 +178,14 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
             if (e.Reason is CombatReason.OccupiedReach or CombatReason.NoWeapon) reason = e.Reason;
             if (e.Status != CombatStatus.Executed || executions <= 2) log($"{name} {e}");
         }
-        int stop = mode == "inventory" ? 250 : 220;
+        int stop = mode is "inventory" or "reload" ? 250 : 220;
         if (tick == stop) command = null;
         if (tick < stop + 30) return false;
         int rounds = actor.HeldItems.Sum(i => i.OwnInventory?.AllItems.Count(a => a.GetComponent<Projectile>() != null) ?? 0);
         if (name == "backpack") rounds += bag.OwnInventory.AllItems.Count();
         var probe = weapon.GetComponents<ItemComponent>().OfType<ITrialWeapon>().SingleOrDefault();
         float loss = initialHP - target.Vitality;
-        bool ok = mode == "inventory" ? CheckInventory(name, loss) : name switch
+        bool ok = mode == "inventory" ? CheckInventory(name, loss) : mode == "reload" ? CheckReload(name, loss) : name switch
         {
             "blade" => executions == 1 && swung && loss > 0,
             "sprayer" => weapon.GetComponent<RangedWeapon>() is Sprayer && executions == 0 &&
