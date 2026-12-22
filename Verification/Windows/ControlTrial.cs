@@ -7,6 +7,7 @@ using Microsoft.Xna.Framework;
 // Fresh process per repetition. Each case starts with a new binding and reset crew.
 internal sealed class TrialSequence(string mode, Action<string> log)
 {
+    FireTrial fire;
     StationTrial station;
     SessionTrial session;
     TransitionTrial handoff;
@@ -18,11 +19,12 @@ internal sealed class TrialSequence(string mode, Action<string> log)
     int nativeTicks, settling;
     static readonly string[] navigation = ["pure","control","preset","yield","yieldlock","parallel"];
     static readonly string[] boundaries = ["expire","cancel","identity","stun","rebind"];
-    internal static bool Handles(string name) => name is "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
+    internal static bool Handles(string name) => name is "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
         navigation.Contains(name) || boundaries.Contains(name);
 
     public void Start(AICharacter[] actors, Vector2 origin)
     {
+        if (mode=="fire"){fire=new(actors,origin + new Vector2(0,366),log);return;}
         if (mode=="station"){station=new(actors,origin,log);return;}
         if (mode=="session"){session=new(actors,origin,log);return;}
         if (mode=="handoff"){handoff=new(actors,origin,log);return;}
@@ -118,6 +120,7 @@ internal sealed class TrialSequence(string mode, Action<string> log)
 
     public bool Tick()
     {
+        if (fire != null) return fire.Tick();
         if (station != null) return station.Tick();
         if (session != null) return session.Tick();
         if (handoff != null) return handoff.Tick();

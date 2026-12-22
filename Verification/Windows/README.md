@@ -45,7 +45,15 @@ The scripts propagate the selected loopback port to the client.
 
 Use the standard build for these additional modes before compiling the qualification probes.
 
+### Directed fire and cover
+
+Use a standard, non-qualification build including `FireTrial.cs` and Python 3. Run `& "$trial/Compat.ps1" -Mode fire` and `& "$trial/Network.ps1" -Mode fire -WayPoint` sequentially. Each script regenerates the private NavLab copy with two walls from `FireFixture.py`. Neither changes the installed submarine. Check the HUD field inventory, the native one-wall controls and the per-case attempt, ammunition, projectile hit-body, health and input assertions. The fixture adds revolver and round variants to the staged package so both peers use the same charge times and hit limits. Only the spare in the mixed stack has its limit reduced on the authority. Inspect observer health and authority separately. Health records alone cannot establish identical tracer rendering.
+
+The last four cases temporarily instrument `PrepareCombat` and calls to `PickBodies`, `CheckVisibility` and `DoRayCast` inside it. They hold a three-second charge beyond a 1.8-second deadline. COST records the mean helper calls and thread allocations per step plus median and P95 microseconds after discarding the first 15 samples. These include probe overhead and exclude policy observation, rendering and the rest of the simulation.
+
 ### Weapon selection and attack checks
+
+Run `& "$trial/Compat.ps1" -Mode supply` for 17 policy ammunition cases with the default action lifetime and no tracked enemy. Expect `DONE supply`. Check loose ammunition, swapping or keeping a partial magazine, empty and full guns, named and automatic lockers, cancellation, expiry, locked or depleted sources, lack of space, incompatible ammunition, two consecutive lockers, backpack storage and spare magazines. The probe verifies interaction range, item ownership and counts. It repeats terminal requests to check that they stay terminal.
 
 Run `& "$trial/Compat.ps1" -Mode weapons` for the editor-only weapon checks. One stationary binding uses a fresh kit for each case. The probe fixes weapons and mechanical skills, disables target movement and restores health between cases. Expect eight successful RESULT records and DONE weapons. Empty and blocked revolvers must not fire. Dual revolvers must spend a single round on Once, repeated fire must spend two, and a revolver paired with a knife must shoot to the left without swinging. A cancelled coil rifle must retain its spear after charging starts. A completed charge must spend it once. The welding tool must use fuel over multiple steps. Review target health loss separately from activation counts. Every case checks the bystander's health and release of aim and shoot.
 

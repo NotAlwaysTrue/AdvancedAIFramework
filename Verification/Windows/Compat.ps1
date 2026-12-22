@@ -1,4 +1,4 @@
-param([ValidateSet('station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
+param([ValidateSet('fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
 $ErrorActionPreference='Stop'
 $game=(Resolve-Path "$PSScriptRoot/Game").Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
@@ -34,6 +34,10 @@ foreach($name in $names){
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"
 Copy-Item "$root/../AAF-PFO-NavLab/*" "$mods/AAF-PFO-NavLab" -Force
+if ($Mode -eq 'fire') {
+ python "$PSScriptRoot/FireFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
+ if ($LASTEXITCODE) { throw 'Unable to stage fire lanes' }
+}
 Copy-Item "$PSScriptRoot/Probe/bin/Client/CombatTrialClient.dll" $probe -Force
 $null=New-Item -ItemType Directory -Force "$mods/TestLog"
 Copy-Item "$PSScriptRoot/Diagnostics/bin/Client/TestLogClient.dll" "$mods/TestLog" -Force

@@ -146,7 +146,13 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                 if(mode=="regression" && Screen.Selected==GameMain.GameScreen) ObserveDebug();
                 if(Screen.Selected==GameMain.GameScreen)
                     foreach(var c in Character.CharacterList.Where(c=>mode!="regression" || c.IsOnPlayerTeam))
+                    {
                         Log($"ACTOR id={c.ID} position={c.Position} hp={c.Vitality} move={c.AnimController.TargetMovement} selected={c.SelectedItem?.ID} climb={c.IsClimbing}");
+                        if (mode == "fire")
+                            foreach (var item in c.HeldItems)
+                                if (item.GetComponent<Barotrauma.Items.Components.RangedWeapon>() is { } gun)
+                                    Log($"AMMO actor={c.ID} weapon={item.ID} rounds={item.OwnInventory?.AllItems.Count()} charge={gun.MaxChargeTime}");
+                    }
             }
 #else
             if(GameMain.Server==null)return;
@@ -174,7 +180,7 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                 origin=Hull.HullList.First(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")).WorldPosition-new Vector2(0,128);
                 if(mode!="regression")
                 {
-                    if(mode is "handoff" or "station" or "suite")
+                    if(mode is "fire" or "handoff" or "station" or "suite")
                     {
                         // The observer can spawn between the shooter and the second target.
                         var observer=GameMain.Server.ConnectedClients.Single().Character;

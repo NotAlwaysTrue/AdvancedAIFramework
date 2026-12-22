@@ -1,4 +1,4 @@
-param([ValidateSet('station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1024,65534)][int]$Port=38258)
+param([ValidateSet('fire','station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1024,65534)][int]$Port=38258)
 if ((Split-Path $PSScriptRoot -Leaf) -ne 'JointTrial' -or
     (Split-Path (Split-Path $PSScriptRoot -Parent) -Leaf) -ne '.local') {
     throw 'Run the staged copy in .local/JointTrial. See Verification/Windows/README.md.'
@@ -30,6 +30,10 @@ foreach($name in $names){
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"
 Copy-Item "$root/../AAF-PFO-NavLab/*" "$mods/AAF-PFO-NavLab" -Force
+if ($Mode -eq 'fire') {
+ python "$PSScriptRoot/FireFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
+ if ($LASTEXITCODE) { throw 'Unable to stage fire lanes' }
+}
 foreach($side in 'Server','Client'){ Copy-Item "$PSScriptRoot/Network/bin/$side/JointNet$side.dll" $probe -Force }
 Set-Content "$probe/filelist.xml" '<ContentPackage name="JointNet"><Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" /><PluginInfo file="%ModDir%/PluginInfo.xml" /></ContentPackage>'
 Set-Content "$probe/PluginInfo.xml" '<PluginInfos><MainAssemblyInfo assemblypath="%ModDir%/JointNetServer.dll" platforms="Windows" targets="Server" /><MainAssemblyInfo assemblypath="%ModDir%/JointNetClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'

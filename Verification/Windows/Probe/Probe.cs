@@ -59,7 +59,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     string mode;
     TrialSequence control;
     WeaponTrial weapons;
-    bool WeaponMode => mode is "inventory" or "reload" or "weapons" or "subclasses" or "vce";
+    bool WeaponMode => mode is "inventory" or "reload" or "supply" or "weapons" or "subclasses" or "vce";
     bool ControlledTrial => WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");
@@ -169,7 +169,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 var crew=Character.CharacterList.OfType<AICharacter>().Where(c=>c.IsOnPlayerTeam && c!=Character.Controlled && c.AIController is HumanAIController).OrderByDescending(c=>c.IsSecurity).ToArray();
                 if(ControlledTrial)
                 {
-                    if (mode is ("station" or "suite") && Character.Controlled is { } observer)
+                    if (mode is ("fire" or "station" or "suite") && Character.Controlled is { } observer)
                     {
                         var spawn=observer.WorldPosition-origin;
                         observer.AnimController.TargetMovement=Vector2.Zero;
@@ -177,7 +177,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                         observer.TeleportTo(origin+new Vector2(-400,110));
                         Log($"OBSERVER id={observer.ID} spawn={spawn} pos={observer.WorldPosition-origin}");
                     }
-                    if (crew.Length == 2 && (WeaponMode || mode is "melee" or "directed" or "swap" or "crossing"))
+                    if (crew.Length == 2 && (WeaponMode || mode is "fire" or "melee" or "directed" or "swap" or "crossing"))
                     {
                         var bot = Character.Create(crew[0].SpeciesName,origin+new Vector2(-150,110),
                             "third-bot",createNetworkEvent:false,spawnInitialItems:false);

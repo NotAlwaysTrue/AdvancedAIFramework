@@ -40,43 +40,64 @@ public sealed partial class CharacterAgent
         return hasProjectile ? moves : null;
     }
 
+    private IEnumerable<ItemInventory> SupplyBags()
+    {
+        foreach (var item in actor.Inventory.AllItems)
+            if (!item.Removed && CarriedStorage(item) is { Container.DrawInventory: true } storage &&
+                !item.HasTag(Tags.MobileRadio) && !item.HasTag("handheldammo".ToIdentifier()) &&
+                actor.CanAccessInventory(storage)) yield return storage;
+    }
+
+    private IEnumerable<Item> CarriedSupplies()
+    {
+        var inventory = actor.Inventory;
+        if (inventory == null || inventory.Locked) yield break;
+        foreach (var item in inventory.GetItemsInLimbSlot(InvSlotType.Any))
+            if (!actor.HasEquippedItem(item)) yield return item;
+        foreach (var storage in SupplyBags())
+            foreach (var content in storage.AllItems) yield return content;
+    }
+
+    private static bool ProvidesProjectile(RangedWeapon gun, Item supply) => SupplyProjectile(gun, supply) != null;
+
+    private static Projectile? SupplyProjectile(RangedWeapon gun, Item supply)
+    {
+        if (supply.GetComponent<Projectile>() is { } round && gun.IsSuitableProjectile(round)) return round;
+        if (supply.OwnInventory is { } magazine)
+            foreach (var child in magazine.AllItems)
+                if (child.Condition > 0 && child.GetComponent<Projectile>() is { } projectile &&
+                    gun.IsSuitableProjectile(projectile)) return projectile;
+        return null;
+    }
+
+    private bool AvailableSupply(Item item) => !item.Removed && item.Condition > 0 && !item.IsStuckInHandSlot &&
+        item.ParentInventory is { Locked: false } && item.IsInteractable(actor);
+
+    private static bool MatchesSupply(RelatedItem requirement, Item item) =>
+        !requirement.RequireEmpty && (!requirement.ExcludeFullCondition || !item.IsFullCondition) &&
+        requirement.MatchesItem(item);
+
+    private ReloadMove? Exchange(ItemInventory target, int slot, Item supply, Item old, bool providesProjectile)
+    {
+        if (!old.IsInteractable(actor) || old.IsStuckInHandSlot || target.GetItemsAt(slot).Count() != 1) return null;
+        var source = supply.ParentInventory;
+        int index = source.FindIndex(supply);
+        bool swap = target.AllowSwappingContainedItems && source.GetItemsAt(index).Count() == 1 &&
+            (source == actor.Inventory ? old.AllowedSlots.Contains(InvSlotType.Any) :
+                source is ItemInventory bag && bag.Container.CanBeContained(old, index));
+        return swap || actor.Inventory.CanBePut(old, InvSlotType.Any)
+            ? new(supply, slot, old, swap, providesProjectile) : null;
+    }
+
     private ReloadMove? FindSupply(RangedWeapon gun, RelatedItem requirement, List<ReloadMove>? planned)
     {
         var target = gun.Item.OwnInventory;
-        var inventory = actor.Inventory;
-        foreach (var item in inventory.AllItems)
+        foreach (var supply in CarriedSupplies())
         {
-            if (Match(item) is { } move) return move;
-        }
-        foreach (var item in inventory.AllItems)
-        {
-            if (item.Removed || CarriedStorage(item) is not { Container.DrawInventory: true } storage ||
-                item.HasTag(Tags.MobileRadio) || item.HasTag("handheldammo".ToIdentifier()) ||
-                !actor.CanAccessInventory(storage)) continue;
-            foreach (var content in storage.AllItems)
-                if (Match(content) is { } move) return move;
-        }
-        return null;
-
-        ReloadMove? Match(Item supply)
-        {
-            if (supply.Removed || supply.Condition <= 0 || supply.IsStuckInHandSlot ||
-                requirement.ExcludeFullCondition && supply.IsFullCondition || !requirement.MatchesItem(supply) ||
-                !supply.IsInteractable(actor) || supply.ParentInventory is not { } source) return null;
-            if (source == inventory && (!inventory.IsInLimbSlot(supply, InvSlotType.Any) ||
-                actor.HasEquippedItem(supply))) return null;
-
-            // A magazine must already carry a live projectile. Batteries and
-            // other non-projectile requirements may accompany a separate round.
-            bool providesProjectile = supply.GetComponent<Projectile>() is { } round && gun.IsSuitableProjectile(round);
-            if (!providesProjectile && supply.OwnInventory is { } magazine)
-            {
-                foreach (var child in magazine.AllItems)
-                    if (child.Condition > 0 && child.GetComponent<Projectile>() is { } projectile &&
-                        gun.IsSuitableProjectile(projectile)) { providesProjectile = true; break; }
-            }
+            if (!MatchesSupply(requirement, supply) || !AvailableSupply(supply)) continue;
+            bool providesProjectile = ProvidesProjectile(gun, supply);
             if (!providesProjectile && (supply.GetComponent<Projectile>() != null || supply.OwnInventory != null))
-                return null;
+                continue;
             for (int slot = 0; slot < target.Capacity; slot++)
             {
                 if (requirement.TargetSlot >= 0 && requirement.TargetSlot != slot ||
@@ -87,17 +108,11 @@ public sealed partial class CharacterAgent
 
                 // Never evict a live round, attachment or a stack. Only swap
                 // single items when the source slot can take the spent item.
-                if (target.GetItemAt(slot) is not { Condition: <= 0 } spent || !requirement.MatchesItem(spent) ||
-                    !spent.IsInteractable(actor) || target.GetItemsAt(slot).Count() != 1) continue;
-                int index = source.FindIndex(supply);
-                bool swap = target.AllowSwappingContainedItems && source.GetItemsAt(index).Count() == 1 &&
-                    (source == inventory ? spent.AllowedSlots.Contains(InvSlotType.Any) :
-                        source is ItemInventory bag && bag.Container.CanBeContained(spent, index));
-                if (swap || inventory.CanBePut(spent, InvSlotType.Any))
-                    return new(supply, slot, spent, swap, providesProjectile);
+                if (target.GetItemAt(slot) is { Condition: <= 0 } spent && requirement.MatchesItem(spent) &&
+                    Exchange(target, slot, supply, spent, providesProjectile) is { } move) return move;
             }
-            return null;
         }
+        return null;
 
         static bool Reserved(List<ReloadMove>? moves, int slot, Item supply)
         {
@@ -115,7 +130,8 @@ public sealed partial class CharacterAgent
         {
             if (!CanWrite || !actor.HeldItems.Contains(gun.Item) || !actor.CanAccessInventory(target) ||
                 !actor.HasItem(move.Supply) || !actor.CanInteractWith(move.Supply) || move.Supply.Condition <= 0 ||
-                target.GetItemAt(move.Slot) != move.Spent) return false;
+                (move.Spent == null ? !target.CanBePutInSlot(move.Supply, move.Slot) :
+                    target.GetItemAt(move.Slot) != move.Spent)) return false;
             if (move.Spent != null && !move.Swap &&
                 !actor.Inventory.TryPutItem(move.Spent, actor, [InvSlotType.Any])) return false;
             if (!target.TryPutItem(move.Supply, move.Slot, allowSwapping: move.Swap, allowCombine: false, user: actor) ||

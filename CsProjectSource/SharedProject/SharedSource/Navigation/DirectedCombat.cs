@@ -14,14 +14,19 @@ public sealed partial class CharacterAgent
     private bool policyFault, vanillaFault;
     private CombatSource source;
     private CombatLedger ledger;
+    private SensorKind activeSensor;
+    private ushort? selectedWeapon;
     private CombatRequestFeedback requestFeedback, lastTerminal;
 
     private void PublishCombat(CombatStatus status, CombatReason reason = CombatReason.None)
     {
         var policy = source == CombatSource.Policy;
+        ushort? targetId = ledger.Last.NeedsEnemy ? ledger.Last.Target.EntityId :
+            ledger.Last.Action == CombatAction.Resupply ? supplyStation?.ID : null;
         var result = new CombatRequestFeedback(source, policy ? ledger.Last.Sequence : 0, status, reason,
-            policy ? ledger.Last.Target.EntityId : null, policy ? ledger.Attempt : 0,
-            policy ? ledger.Executed : 0, policy ? ledger.Deadline : deadline);
+            policy ? targetId : null, policy ? ledger.Attempt : 0,
+            policy ? ledger.Executed : 0, policy ? ledger.Deadline : deadline)
+            { WeaponId = selectedWeapon ?? supplyGun?.Item.ID, Transferred = transferred, Sensor = activeSensor };
         if (result == requestFeedback) return;
         requestFeedback = result;
         RequestEvents.Add(result);
@@ -35,6 +40,9 @@ public sealed partial class CharacterAgent
     private void StopSource(CombatReason reason)
     {
         if (ledger.Active) PublishCombat(CombatStatus.Ended, reason);
+        ResetSupplies();
+        activeSensor = SensorKind.None;
+        selectedWeapon = null;
         ReleaseCombatInputs();
         source = CombatSource.Off;
         scanTimer = 0;
@@ -55,11 +63,19 @@ public sealed partial class CharacterAgent
         if (command.Request is not { } request) return;
         bool fresh = request != ledger.Last;
         if (fresh && ledger.Active) PublishCombat(CombatStatus.Ended, CombatReason.Replaced);
-        ledger.Submit(request, deadline);
+        if (fresh)
+        {
+            ResetSupplies();
+            activeSensor = SensorKind.None;
+            selectedWeapon = null;
+        }
+        ledger.Submit(request, deadline, context.SimulationTime);
         if (!ledger.Active) return;
         if (fresh) PublishCombat(CombatStatus.Accepted);
         if (context.SimulationTime >= ledger.Deadline) PublishCombat(CombatStatus.Ended, CombatReason.Expired);
-        else if (Resolve(request.Target) == null) PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget);
+        else if (!Authorized(request)) PublishCombat(CombatStatus.Unsupported, CombatReason.Unauthorized);
+        else if (request.NeedsEnemy && Resolve(request.Target) == null)
+            PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget);
     }
 
     internal static bool CombatWindow(Intent step, NavigationState state, bool busy) =>
@@ -80,6 +96,13 @@ public sealed partial class CharacterAgent
             return;
         }
         if (policy ? policyFault : vanillaFault) { PublishCombat(CombatStatus.Faulted, CombatReason.Fault); return; }
+        // Route operations (including ladders and doors) own input until the
+        // navigator hands back a Stop within interaction range.
+        if (policy && ledger.Last.Action == CombatAction.Resupply && Navigating(task.Motion))
+        {
+            PublishCombat(CombatStatus.Deferred, CombatReason.SeekingSupply);
+            return;
+        }
         if (!CombatWindow(intent, Progress.State, HumanAIController.DisableCrewAI || actor.IsClimbing ||
             !actor.AnimController.OnGround || actor.AnimController.InWater || awaitingSupport || acted ||
             actor.SelectedItem != null || actor.SelectedSecondaryItem != null || actor.IsKeyDown(InputType.Use) ||
@@ -92,7 +115,8 @@ public sealed partial class CharacterAgent
 
         try
         {
-            if (policy) Engage(human, dt);
+            if (policy && ledger.Last.Action is CombatAction.TacticalReload or CombatAction.Resupply) ExecuteSupply();
+            else if (policy) Engage(human, dt);
             else
             {
                 CombatTargetId = null;
@@ -172,7 +196,7 @@ public sealed partial class CharacterAgent
         return along > 0 && miss <= Math.Min(25f, along * .25f);
     }
 
-    private CombatReason CheckFireLine(ItemComponent weapon, Character enemy)
+    private CombatReason CheckFireLine(ItemComponent weapon, Character? enemy, Vector2 offset)
     {
         var item = weapon.Item;
         var muzzle = item.SimPosition;
@@ -184,7 +208,10 @@ public sealed partial class CharacterAgent
             muzzle += ConvertUnits.ToSimUnits(tool.TransformedBarrelPos);
             angle += MathHelper.ToRadians(tool.BarrelRotation);
         }
-        var target = Submarine.GetRelativeSimPosition(item, enemy);
+        // A direction travels parallel to the requested axis from the barrel.
+        // The animation aims from the shoulder, above the character center.
+        var target = enemy != null ? Submarine.GetRelativeSimPosition(item, enemy) :
+            (ledger.Last.Aim == AimMode.Direction ? muzzle : actor.SimPosition) + ConvertUnits.ToSimUnits(offset);
         var delta = ConvertUnits.ToDisplayUnits(target - muzzle);
         var forward = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
         if (!Aligned(delta, forward) || weapon is RepairTool beam && delta.LengthSquared() > beam.Range * beam.Range)
@@ -193,11 +220,20 @@ public sealed partial class CharacterAgent
         var start = actor.AnimController.AimSourceSimPos;
         var end = muzzle + forward * Vector2.Dot(target - muzzle, forward);
         // Check the physical barrel and the projected shot, not just eye visibility.
+        if (ledger.Last.Extended && weapon is RangedWeapon ranged)
+        {
+            if (item.Submarine != actor.Submarine || enemy != null && enemy.Submarine != actor.Submarine)
+                return CombatReason.UnknownBallistics;
+            if (HardLine(start, muzzle, null) != CombatReason.None) return CombatReason.MuzzleBlocked;
+            ShotPath? path = null;
+            if (OtherFrameOccupied(muzzle, end)) return CombatReason.OccupiedReach;
+            return CheckShot(ranged, SelectedProjectile(ranged), enemy, muzzle, end, ref path);
+        }
         var obstruction = CheckSegment(start, muzzle, enemy);
         return obstruction != CombatReason.None ? obstruction : CheckSegment(muzzle, end, enemy);
     }
 
-    private CombatReason CheckSegment(Vector2 start, Vector2 end, Character enemy)
+    private CombatReason CheckSegment(Vector2 start, Vector2 end, Character? enemy)
     {
         if (Submarine.CheckVisibility(start, end) != null) return CombatReason.Occluded;
         foreach (var body in Submarine.PickBodies(start, end, actor.AnimController.LimbBodies,
@@ -279,15 +315,18 @@ public sealed partial class CharacterAgent
          tool.UsableIn == (tool.Item.InWater ? RepairTool.UseEnvironment.Water : RepairTool.UseEnvironment.Air)) &&
         !tool.IsEmpty(actor);
 
-    private const float GunRange = 1000f;
+    internal const float GunRange = 1000f;
     private static float SwingReach(MeleeWeapon melee) => Math.Clamp(melee.Range, 60f, 150f);
 
     private readonly record struct WeaponChoice(ItemComponent? Weapon, bool Aim, CombatReason Reason,
         InvSlotType Equip = InvSlotType.None, List<ReloadMove>? Reload = null);
 
-    private WeaponChoice SelectWeapon(Character enemy, Vector2 delta)
+    private WeaponChoice SelectWeapon(Character? enemy, Vector2 delta)
     {
-        float distanceSquared = delta.LengthSquared();
+        float distanceSquared = ledger.Last.Aim == AimMode.Direction
+            ? ledger.Last.Distance * ledger.Last.Distance : delta.LengthSquared();
+        bool gunsOnly = enemy == null || activeSensor != SensorKind.Visual || ledger.Last.AllowPenetration;
+        ShotPath? estimate = null;
         bool closing = intent.Motion == Motion.Walk && Vector2.Dot(intent.Direction, delta) > 0;
         bool facing = Math.Abs(delta.X) <= 10 || Math.Sign(delta.X) == actor.AnimController.Dir;
         bool aim = false, swinging = false;
@@ -307,7 +346,7 @@ public sealed partial class CharacterAgent
         bool shouldReload = reloadRank is { } candidate && candidate.Beats(rightRank) &&
             candidate.Beats(leftRank) && candidate.Beats(readyRank);
         if (shouldReload) Retain(reload.Weapon!, reloadRank!.Value);
-        var upgrade = FindUpgrade(enemy, delta, closing, right, left, rightRank, leftRank);
+        var upgrade = FindUpgrade(enemy, delta, closing, right, left, rightRank, leftRank, gunsOnly, estimate);
         if (upgrade.Weapon != null) return new(upgrade.Weapon, true, CombatReason.None, upgrade.Slot);
         return shouldReload ? reload : new(weapon, aim, reason);
 
@@ -325,7 +364,7 @@ public sealed partial class CharacterAgent
             var melee = item.GetComponent<MeleeWeapon>();
             swinging |= melee is { hitting: true };
             if (item.Condition <= 0 || item.body == null) return;
-            if (melee != null && (!melee.DisableWhenRangedWeaponEquipped ||
+            if (!gunsOnly && enemy != null && melee != null && (!melee.DisableWhenRangedWeaponEquipped ||
                 right?.GetComponent<RangedWeapon>() == null && left?.GetComponent<RangedWeapon>() == null) &&
                 melee.HasRequiredContainedItems(actor, false))
             {
@@ -350,18 +389,28 @@ public sealed partial class CharacterAgent
             }
             if (item.GetComponent<RangedWeapon>() is { } gun)
             {
+                if (ledger.Last.Extended && !WithinBarrelReach(gun, distanceSquared))
+                {
+                    reason = CombatReason.OutOfRange;
+                    return;
+                }
                 if (Loaded(gun)) ConsiderFirearmOrTool(gun, GunRange, gun.ReloadTimer);
                 else if (distanceSquared <= GunRange * GunRange && WithinBarrelReach(gun, distanceSquared))
                 {
                     var rank = WeaponRank.Of(gun, reload: true);
                     if (rank.Beats(reloadRank) && PlanReload(gun) is { } moves)
                     {
+                        if (ledger.Last.Extended)
+                        {
+                            var blocked = EstimateShot(gun, enemy, delta, ref estimate, moves);
+                            if (blocked != CombatReason.None) { reason = blocked; return; }
+                        }
                         reloadRank = rank;
                         reload = new(gun, true, CombatReason.Reloading, Reload: moves);
                     }
                 }
             }
-            if (item.GetComponent<RepairTool>() is { } tool && UsableTool(tool))
+            if (!gunsOnly && item.GetComponent<RepairTool>() is { } tool && UsableTool(tool))
                 ConsiderFirearmOrTool(tool, tool.CalculateReach(actor), 0);
         }
 
@@ -371,12 +420,19 @@ public sealed partial class CharacterAgent
             if (distanceSquared > reach * reach) return;
             aim = true;
             var rank = WeaponRank.Of(candidate);
-            if (WithinBarrelReach(candidate, distanceSquared)) Retain(candidate, rank);
-            if (!facing || swinging || cooldown > 0 || !rank.Beats(readyRank)) return;
-            var blocked = CheckFireLine(candidate, enemy);
+            bool readyNow = facing && !swinging && cooldown <= 0 && rank.Beats(readyRank);
+            var blocked = readyNow ? CheckFireLine(candidate, enemy, delta) : CombatReason.Conflict;
             if (blocked != CombatReason.None)
             {
-                if (blocked != CombatReason.Conflict) reason = blocked;
+                if (ledger.Last.Extended && candidate is RangedWeapon gun)
+                {
+                    // A confirmed obstruction disqualifies this hand. While
+                    // turning, use the same estimate as a stored gun.
+                    if (blocked == CombatReason.Conflict) blocked = EstimateShot(gun, enemy, delta, ref estimate);
+                    if (blocked == CombatReason.None) Retain(candidate, rank);
+                }
+                else if (WithinBarrelReach(candidate, distanceSquared)) Retain(candidate, rank);
+                if (blocked is not (CombatReason.Conflict or CombatReason.None)) reason = blocked;
                 return;
             }
             // An aligned gun can begin charging now. Compare it directly with
@@ -390,18 +446,18 @@ public sealed partial class CharacterAgent
     private void Engage(HumanAIController human, float dt)
     {
         var request = ledger.Last;
-        var enemy = Resolve(request.Target);
-        if (enemy == null || enemy.IsIncapacitated || human.IsFriendly(enemy))
-        { PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget); return; }
-        if (!VisibleNow(enemy)) { PublishCombat(CombatStatus.Deferred, CombatReason.Occluded); return; }
-        if (!AIObjectiveFightIntruders.IsValidTarget(enemy, actor, false) || enemy.IsEscorted)
-        { PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget); return; }
+        selectedWeapon = null;
+        var enemy = request.NeedsEnemy ? Resolve(request.Target) : null;
+        if (!Acquire()) return;
         if (actor.BothHandsDisabled || !actor.CanAim || !actor.CanInteract)
         { PublishCombat(CombatStatus.Deferred, CombatReason.Conflict); return; }
-        var delta = enemy.WorldPosition - actor.WorldPosition;
+        var delta = enemy == null ? request.Delta(actor.WorldPosition) : enemy.WorldPosition - actor.WorldPosition;
+        if (request.Extended && request.Aim != AimMode.Direction && !(delta.LengthSquared() is > 0 and <= GunRange * GunRange))
+        { PublishCombat(CombatStatus.Deferred, CombatReason.OutOfRange); return; }
         var (weapon, aim, reason, equip, reload) = SelectWeapon(enemy, delta);
+        selectedWeapon = weapon?.Item.ID;
         if (!aim) { PublishCombat(CombatStatus.Deferred, reason); return; }
-        if (!CanWrite || !ledger.Active || ledger.Last != request || context.SimulationTime >= ledger.Deadline || Resolve(request.Target) != enemy) return;
+        if (!CanWrite || !ledger.Active || ledger.Last != request || context.SimulationTime >= ledger.Deadline || request.NeedsEnemy && Resolve(request.Target) != enemy) return;
         if (equip != InvSlotType.None && weapon != null)
         {
             bool equipped = EquipWeapon(weapon.Item, equip);
@@ -416,11 +472,23 @@ public sealed partial class CharacterAgent
                 PublishCombat(CombatStatus.Deferred, loaded ? CombatReason.Reloading : CombatReason.Conflict);
             return;
         }
-        actor.CursorPosition = actor.Position + delta;
+        actor.CursorPosition = (request.Aim == AimMode.Direction ? actor.AnimController.AimSourcePos : actor.Position) + delta;
         actor.SetInput(InputType.Aim, false, true);
         combatAim = true;
         if (weapon == null) { PublishCombat(CombatStatus.Deferred, reason); return; }
-        if (!CanWrite || !ledger.Active || ledger.Last != request || Resolve(request.Target) != enemy ||
+        if (request.Extended && weapon is RangedWeapon ranged)
+        {
+            if (!Acquire())
+            {
+                ReleaseCombatInputs();
+                return;
+            }
+            var blocked = !actor.HeldItems.Contains(ranged.Item) || ranged.Item.Condition <= 0 ||
+                ranged.ReloadTimer > 0 || !Loaded(ranged) ? CombatReason.NoWeapon :
+                CheckFireLine(ranged, enemy, delta);
+            if (blocked != CombatReason.None) { PublishCombat(CombatStatus.Deferred, blocked); return; }
+        }
+        if (!CanWrite || !ledger.Active || ledger.Last != request || request.NeedsEnemy && Resolve(request.Target) != enemy ||
             context.SimulationTime >= ledger.Deadline) return;
         // Below MaxChargeTime native Use only requests another charge tick.
         // Reserve the single attempt for the actual trigger after warm-up.
@@ -445,5 +513,13 @@ public sealed partial class CharacterAgent
         else PublishCombat(CombatStatus.Watching, CombatReason.Unconfirmed);
         if (request.Action == CombatAction.EngageOnce)
             PublishCombat(CombatStatus.Ended, used ? CombatReason.Completed : CombatReason.Unconfirmed);
+
+        bool Acquire()
+        {
+            var failure = AcquireTarget(human, request, enemy);
+            if (failure == CombatReason.None) return true;
+            PublishCombat(failure == CombatReason.InvalidTarget ? CombatStatus.Ended : CombatStatus.Deferred, failure);
+            return false;
+        }
     }
 }

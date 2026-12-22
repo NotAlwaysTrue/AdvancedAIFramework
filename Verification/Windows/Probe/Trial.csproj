@@ -16,6 +16,7 @@
     <Compile Include="../TerrainTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../SessionTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../StationTrial.cs" Condition="'$(Qualification)' != 'true'" />
+    <Compile Include="../FireTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../ControlTrial.cs" Condition="'$(Qualification)' != 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(Qualification)' == 'true'">

@@ -18,12 +18,13 @@ public sealed partial class CharacterAgent
         return distanceSquared > minimum * minimum;
     }
 
-    private (ItemComponent? Weapon, InvSlotType Slot) FindUpgrade(Character enemy, Vector2 delta, bool closing,
-        Item? right, Item? left, WeaponRank? rightRank, WeaponRank? leftRank)
+    private (ItemComponent? Weapon, InvSlotType Slot) FindUpgrade(Character? enemy, Vector2 delta, bool closing,
+        Item? right, Item? left, WeaponRank? rightRank, WeaponRank? leftRank, bool gunsOnly, ShotPath? estimate)
     {
         var inventory = actor.Inventory;
         if (inventory.Locked) return default;
-        float distanceSquared = delta.LengthSquared();
+        float distanceSquared = ledger.Last.Aim == AimMode.Direction
+            ? ledger.Last.Distance * ledger.Last.Distance : delta.LengthSquared();
         WeaponRank? best = leftRank is { } l && l.Beats(rightRank) ? l : rightRank;
         ItemComponent? choice = null;
         InvSlotType slot = InvSlotType.None;
@@ -42,7 +43,7 @@ public sealed partial class CharacterAgent
         void Consider(Item item)
         {
             if (item.Removed || item.Condition <= 0 || item.body == null || item.IsStuckInHandSlot) return;
-            if (item.GetComponent<MeleeWeapon>() is { } melee && CanImprove(melee))
+            if (!gunsOnly && enemy != null && item.GetComponent<MeleeWeapon>() is { } melee && CanImprove(melee))
             {
                 float reach = SwingReach(melee);
                 if (distanceSquared <= reach * reach && melee.HasRequiredContainedItems(actor, false) &&
@@ -52,10 +53,12 @@ public sealed partial class CharacterAgent
                 distanceSquared <= GunRange * GunRange && WithinBarrelReach(gun, distanceSquared))
             {
                 bool reload = !Loaded(gun);
-                if ((!reload || WeaponRank.Of(gun, stored: true, reload: true).Beats(best) && PlanReload(gun) != null)
-                    && ClearLine()) Choose(gun, reload);
+                var moves = reload && WeaponRank.Of(gun, stored: true, reload: true).Beats(best) ? PlanReload(gun) : null;
+                if ((!reload || moves != null) && (ledger.Last.Extended
+                    ? EstimateShot(gun, enemy, delta, ref estimate, moves) == CombatReason.None
+                    : ClearLine())) Choose(gun, reload);
             }
-            if (item.GetComponent<RepairTool>() is { } tool && CanImprove(tool) && UsableTool(tool))
+            if (!gunsOnly && item.GetComponent<RepairTool>() is { } tool && CanImprove(tool) && UsableTool(tool))
             {
                 float reach = tool.CalculateReach(actor);
                 if (distanceSquared <= reach * reach && WithinBarrelReach(tool, distanceSquared) && ClearLine())
@@ -66,7 +69,8 @@ public sealed partial class CharacterAgent
         bool CanImprove(ItemComponent component) => WeaponRank.Of(component, stored: true).Beats(best);
 
         bool ClearLine() => clearLine ??= CheckSegment(actor.AnimController.AimSourceSimPos,
-            Submarine.GetRelativeSimPosition(actor, enemy), enemy) == CombatReason.None;
+            enemy == null ? actor.SimPosition + ConvertUnits.ToSimUnits(delta) :
+                Submarine.GetRelativeSimPosition(actor, enemy), enemy) == CombatReason.None;
 
         void Choose(ItemComponent candidate, bool reload = false)
         {

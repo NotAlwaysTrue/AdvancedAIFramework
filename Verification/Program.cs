@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Microsoft.Xna.Framework;
 using AdvancedAIFramework.API;
 using AdvancedAIFramework.Navigation;
 using AdvancedAIFramework.Runtime;
@@ -443,10 +444,78 @@ static class Program
         var request = new CombatRequest(7, CombatAction.EngageOnce, token, 4);
         var command = new ControlIntent(stop, 2, Source: CombatSource.Policy, Request: request);
         Check(command.ValidFor(2, false, null), "policy");
+        var direction = CombatRequest.FireDirection(8, CombatAction.EngageOnce, new(3, 4), 500, 6);
+        var point = CombatRequest.FireAtPosition(9, CombatAction.Engage, Vector2.Zero, 6);
+        bool Valid(CombatRequest r) => (command with { Request = r }).ValidFor(2, false, "station");
+        Check(Valid(direction) && !direction.NeedsEnemy && direction.Attacking &&
+            Vector2.Distance(direction.Delta(new(50, 0)), new(300, 400)) < .01f, "direction translates");
+        Check(Valid(point) && point.Delta(new(50, 0)) == new Vector2(-50, 0), "world origin stays fixed");
+        Check(Valid(CombatRequest.FireDirection(9, CombatAction.Engage, new(float.MaxValue, 0), 1000, 6)),
+            "normalize finite extreme");
+        Check(Valid(request with { AllowedSensors = SensorKind.Thermal | SensorKind.Visual, AllowPenetration = true }),
+            "covered request");
+        foreach (var bad in new[] {
+            direction with { AimVector = default }, direction with { Distance = float.NaN },
+            direction with { Distance = 0 }, direction with { Distance = 1000.01f },
+            direction with { AimVector = new(float.PositiveInfinity, 1) }, point with { AimVector = new(0, float.NaN) },
+            point with { Distance = 1 }, point with { Target = token }, point with { SupplyId = 4 },
+            point with { WeaponId = 4 }, point with { Amount = 2 }, point with { AllowPenetration = true },
+            direction with { AllowedSensors = SensorKind.Thermal }, point with { Action = CombatAction.TacticalReload },
+            point with { Action = CombatAction.Resupply }, point with { Aim = (AimMode)255 },
+            request with { Target = default }, request with { AllowedSensors = (SensorKind)8 },
+            request with { AllowedSensors = (SensorKind)4 },
+            request with { AllowedSensors = SensorKind.Visual | (SensorKind)4 },
+            request with { AllowedSensors = SensorKind.None }, request with { AimVector = Vector2.UnitY },
+            CombatRequest.TacticalReload(9, 10) with { AllowPenetration = true } })
+            Check(!Valid(bad), $"invalid combat payload {bad}");
+        var shots = new CombatLedger();
+        shots.Submit(direction, 5, 0);
+        Check(!shots.Accepts(direction with { AimVector = Vector2.UnitX }) &&
+            !shots.Accepts(point with { Sequence = direction.Sequence }), "same sequence cannot redirect");
+        Check(shots.Begin(4, 1) && !shots.Begin(5, 2), "single directed attempt");
+        shots.End();
+        shots.Submit(direction, 6, 2);
+        Check(!shots.Active, "cancelled shot cannot resume");
+        Check(CharacterAgent.InThermalRange(3000, 9000000) && !CharacterAgent.InThermalRange(3000, 9000001)
+            && !CharacterAgent.InThermalRange(0, 0) && !CharacterAgent.InThermalRange(float.NaN, 0),
+            "thermal boundary and missing range");
+        foreach (var (hits, total, cap, allowed) in new[] { (0,1,-1,true), (1,1,-1,false), (1,2,-1,true),
+            (1,3,1,false), (2,3,2,false), (2,3,3,true), (2,3,0,true) })
+            Check(CharacterAgent.CanPenetrate(hits, total, cap) == allowed, $"limits {hits}/{total}/{cap}");
         Check(!command.ValidFor(3, false, null), "old epoch");
         Check(!command.ValidFor(2, true, null), "return lock");
         Check(!(command with { Source = CombatSource.Vanilla }).ValidFor(2, false, null), "source conflict");
         Check(!(command with { Request = null }).ValidFor(2, false, null), "missing request");
+        var tactical = command with { Request = CombatRequest.TacticalReload(8, 5, 13) };
+        var supply = command with { Request = CombatRequest.Resupply(9, 10, 2, 13, 42) };
+        Check(tactical.ValidFor(2, false, null) && supply.ValidFor(2, false, null), "targetless maintenance");
+        Check(!(command with { Request = request with { WeaponId = 13 } }).ValidFor(2, false, null),
+            "no inventory payload on attack");
+        Check(!(supply with { Request = supply.Request!.Value with { Target = token } }).ValidFor(2, false, null),
+            "no hostile on resupply");
+        Check(!(tactical with { Request = tactical.Request!.Value with { SupplyId = 42 } }).ValidFor(2, false, null),
+            "tactical reload cannot fetch");
+        Check(!(supply with { Request = CombatRequest.Resupply(9, 10, 0) }).ValidFor(2, false, null),
+            "positive supply count");
+        Check(!supply.ValidFor(2, false, "station") && !supply.ValidFor(2, true, null), "no implicit station release");
+        Check(!(supply with { Movement = stop with { Motion = Motion.Navigate } }).ValidFor(2, false, null),
+            "supply owns one route");
+        Check(!(supply with { Movement = stop with { Interaction = Interaction.Use } }).ValidFor(2, false, null),
+            "supply conflicts with interaction");
+        var supplyLedger = new CombatLedger();
+        supplyLedger.Submit(supply.Request.Value, 8, 0);
+        Check(!supplyLedger.Accepts(supply.Request.Value with { Amount = 3 }) &&
+            !supplyLedger.Accepts(supply.Request.Value with { SupplyId = 43 }), "pin resupply amount and station");
+        supplyLedger.Submit(supply.Request.Value, 9, 7);
+        Check(supplyLedger.Deadline == 9, "renew an active trip");
+        supplyLedger.Submit(supply.Request.Value, 12, 8);
+        Check(supplyLedger.Deadline == 10, "trip still respects original expiry");
+        supplyLedger.Submit(supply.Request.Value, 9.5, 9);
+        supplyLedger.Submit(supply.Request.Value, 12, 9.5);
+        Check(supplyLedger.Deadline == 9.5, "no renewal after a gap");
+        supplyLedger.End();
+        supplyLedger.Submit(supply.Request.Value, 12, 9.6);
+        Check(!supplyLedger.Active, "exhausted supply request stays terminal");
         Check(!(command with { ReturnCondition = new(1, 1) }).ValidFor(2, false, null), "misplaced condition");
         foreach (double value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
             Check(!(command with { Request = request with { ExpiresAt = value } }).ValidFor(2, false, null), "invalid time");
@@ -457,20 +526,20 @@ static class Program
         var retake = new ControlIntent(stop, 3, ControlOrder.Retake);
         Check(!retake.ValidFor(3, false, null) && retake.ValidFor(3, true, null), "explicit retake");
         var ledger = new CombatLedger();
-        ledger.Submit(request, 3);
-        ledger.Submit(request, 5);
+        ledger.Submit(request, 3, 0);
+        ledger.Submit(request, 5, .5);
         Check(ledger.Deadline == 3 && ledger.Begin(1, 1), "first deadline and attempt");
         Check(!ledger.Begin(2, 2), "once even if unconfirmed");
         ledger.End();
-        ledger.Submit(request, 6);
+        ledger.Submit(request, 6, 2);
         Check(!ledger.Active && ledger.Accepts(request), "duplicate acknowledgement");
         Check(!ledger.Accepts(request with { Sequence = 6 }), "old number");
         Check(!ledger.Accepts(request with { Target = token with { Revision = 9 } }), "same id new entity");
         var continuous = request with { Sequence = 8, Action = CombatAction.Engage };
-        ledger.Submit(continuous, 8);
+        ledger.Submit(continuous, 8, 1);
         Check(ledger.Deadline == 4 && ledger.Begin(2, 1), "request cutoff");
         ledger.Confirm();
-        ledger.Submit(continuous, 2);
+        ledger.Submit(continuous, 2, 1.75);
         Check(ledger.Executed == 2 && !ledger.Begin(2, 1.5) && !ledger.Begin(3, 2), "step and shortened cutoff");
         Check(!CharacterAgent.OccupiedReach(default, new(42, 0), new(-90, 0), 60), "distant rear bystander");
         Check(CharacterAgent.OccupiedReach(default, new(42, 0), new(-55, 0), 60), "near rear bystander");

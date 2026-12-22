@@ -188,6 +188,9 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         ready = false;
         ReleaseCombatInputs();
         if (!PrepareControl(out var next)) return;
+        PrepareSource();
+        if (source == CombatSource.Policy && ledger.Active && ledger.Last.Action == CombatAction.Resupply)
+            next = SupplyMovement();
         if (generation != 0 && next.Motion == Motion.Navigate && task.Motion == next.Motion &&
             next.Goal is { } moving && task.Goal is { } old && old != moving &&
             (old with { Position = moving.Position }) == moving && task.Version == next.Version &&
@@ -231,7 +234,6 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         }
         task = next;
         Progress = Progress with { PlanId = context.ActivePlanId };
-        PrepareSource();
         if (YieldCombat()) return;
         // A handed-back human can start climbing while native AI owns it. Resolve
         // the exact item before planning, but transfer selection only on Claim.
@@ -243,7 +245,13 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         if (!Staged || !Able || generation == 0) return;
         ReportProgress();
         node = Progress.Node;
-        if (Progress.State == NavigationState.Failed) { OnActionInvalidated(); return; }
+        if (Progress.State == NavigationState.Failed)
+        {
+            if (ledger.Active && ledger.Last.Action == CombatAction.Resupply)
+                PublishCombat(CombatStatus.Ended, CombatReason.Unreachable);
+            OnActionInvalidated();
+            return;
+        }
         if (!Staged || !Able) return;
         preparedStep = context.SimulationStep;
         ready = true;

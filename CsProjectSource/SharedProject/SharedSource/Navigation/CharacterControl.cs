@@ -20,7 +20,8 @@ public sealed partial class CharacterAgent
     private long? stagedPlan;
     private readonly Dictionary<ushort, (Character Entity, CharacterRef Token)> characters = [];
     private readonly HashSet<CharacterRef> issued = [];
-    private ImmutableArray<CharacterRef> visibleTargets = [], observedTargets = [];
+    private ImmutableArray<CharacterRef> visibleTargets = [];
+    private ImmutableArray<CombatContact> contacts = [], observedContacts = [];
     public EventHistory<ControlResult> ControlEvents { get; } = new();
     public EventHistory<CombatRequestFeedback> RequestEvents { get; } = new();
 
@@ -33,8 +34,12 @@ public sealed partial class CharacterAgent
         pending = null;
         characters.Clear();
         issued.Clear();
-        visibleTargets = observedTargets = [];
+        visibleTargets = [];
+        contacts = observedContacts = [];
         ledger = default;
+        selectedWeapon = null;
+        activeSensor = SensorKind.None;
+        ResetSupplies();
         source = CombatSource.Off;
         requestFeedback = lastTerminal = default;
         ControlEvents.Reset(scope);
@@ -81,11 +86,17 @@ public sealed partial class CharacterAgent
     private void RefreshTargets()
     {
         ImmutableArray<CharacterRef>.Builder? changed = null;
+        ImmutableArray<CombatContact>.Builder? detected = null;
         int i = 0;
         foreach (var (id, entry) in characters)
         {
             if (!Current(entry.Entity)) { characters.Remove(id); continue; }
-            if (!VisibleNow(entry.Entity)) continue;
+            bool visible = VisibleNow(entry.Entity);
+            var sensors = Detect(entry.Entity, AllowedSensors, visible, collectAll: true);
+            if (sensors != SensorKind.None)
+                (detected ??= ImmutableArray.CreateBuilder<CombatContact>(characters.Count)).Add(
+                    new(entry.Token, sensors, entry.Entity.WorldPosition, context.SimulationStep));
+            if (!visible) continue;
             if (changed == null && (i >= visibleTargets.Length || visibleTargets[i] != entry.Token))
             {
                 changed = ImmutableArray.CreateBuilder<CharacterRef>();
@@ -94,6 +105,8 @@ public sealed partial class CharacterAgent
             changed?.Add(entry.Token);
             i++;
         }
+        contacts = detected == null ? [] : detected.Count == detected.Capacity
+            ? detected.MoveToImmutable() : detected.ToImmutable();
         if (changed != null) visibleTargets = changed.ToImmutable();
         else if (i != visibleTargets.Length) visibleTargets = visibleTargets[..i];
     }
@@ -104,7 +117,7 @@ public sealed partial class CharacterAgent
         bool capture = observedDecision != context.DecisionId;
         var snapshot = ObserveMovement();
         RefreshTargets();
-        if (capture) observedTargets = visibleTargets;
+        if (capture) observedContacts = contacts;
         var caps = ControlCapabilities.Return;
         if (controller is HumanAIController)
         {
@@ -114,7 +127,8 @@ public sealed partial class CharacterAgent
                 caps |= ControlCapabilities.Vanilla | (YieldToVanillaCombat ? ControlCapabilities.Yield : 0);
         }
         return new(snapshot, epoch, owner, context.SimulationTime, caps, visibleTargets, requestFeedback, lastControl)
-            { LastTerminal = lastTerminal, Returned = returned };
+            { LastTerminal = lastTerminal, Returned = returned, Contacts = contacts,
+              Firearms = caps.HasFlag(ControlCapabilities.Policy) ? ObserveFirearms() : [] };
     }
 
     private bool ArrivalMatches(ArrivalCheck check) =>
@@ -133,9 +147,15 @@ public sealed partial class CharacterAgent
             (!Able || owner != ControlOwner.Framework && yieldedEnemy == null ||
              command.ReturnCondition is { } check && !ArrivalMatches(check))) return false;
         if (command.Order == ControlOrder.Retake && (!Able || !CanJoin(command.Movement))) return false;
-        return command.Request is not { } request ||
-            issued.Contains(request.Target) && ledger.Accepts(request) &&
-            (request == ledger.Last || observedTargets.Contains(request.Target));
+        if (command.Request is not { } request) return true;
+        if (!ledger.Accepts(request)) return false;
+        if (request.Action == CombatAction.Resupply && assignment.SharedResource != null) return false;
+        if (!request.NeedsEnemy) return request.SupplyId is not { } id || LiveItem(id);
+        if (!issued.Contains(request.Target)) return false;
+        if (request == ledger.Last) return true;
+        foreach (var contact in observedContacts)
+            if (contact.Target == request.Target && (contact.Sources & request.AllowedSensors) != 0) return true;
+        return false;
     }
 
     private bool CanJoin(Intent move)

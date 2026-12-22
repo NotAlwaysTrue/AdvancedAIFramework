@@ -32,6 +32,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
         {
             "inventory" => InventoryCases,
             "reload" => ReloadCases,
+            "supply" => SupplyCases,
             "subclasses" => ["blade", "empty", "blocked", "repeat", "cancel", "charged", "tool", "sprayer"],
             "vce" => ["switchable", "backpack", "wrongammo"],
             _ => ["empty", "blocked", "dual", "repeat", "mixed", "cancel", "charged", "tool"]
@@ -52,15 +53,15 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
         actor.Info.SetSkillLevel("mechanical".ToIdentifier(), 100);
         agent = new(actor) { EnablePolicyCombat = true };
         if (!AgentRuntime.TryBind("WeaponTrial", actor, agent, this,
-                new() { ActionLifetime = TimeSpan.FromSeconds(3) }, out handle, out var error))
+                mode == "supply" ? new() : new() { ActionLifetime = TimeSpan.FromSeconds(3) }, out handle, out var error))
             throw new Exception(error.ToString());
-        token = agent.TrackCharacter(target);
+        if (mode != "supply") token = agent.TrackCharacter(target);
     }
 
     Item Equip(string id, params string[] contents)
     {
         Item Create(string name) => new(ItemPrefab.Prefabs[name.ToIdentifier()], actor.Position, actor.Submarine);
-        var item = mode is "weapons" or "reload" || id == "sprayer" ? Create(id) :
+        var item = mode is "weapons" or "reload" or "supply" || id == "sprayer" ? Create(id) :
             DerivedWeapons.Create(ItemPrefab.Prefabs[id.ToIdentifier()], actor, cases[index], log);
         if (cases[index] == "backpack")
         {
@@ -81,6 +82,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
 
     public bool Tick()
     {
+        if (mode == "supply") return SupplyTick();
         string name = cases[index];
         if (++tick == 30)
         {
@@ -220,7 +222,7 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
     public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s, CancellationToken ct)
     {
         var stop = new Intent(s.Movement.Version, Motion.Stop, default);
-        return ValueTask.FromResult(command is { Request: var request } && s.Targets.Contains(token)
+        return ValueTask.FromResult(command is { Request: var request } && (mode == "supply" || s.Targets.Contains(token))
             ? new ControlIntent(stop, s.Epoch, Source: CombatSource.Policy, Request: request)
             : new ControlIntent(stop, s.Epoch));
     }
