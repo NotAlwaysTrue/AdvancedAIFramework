@@ -8,11 +8,20 @@ namespace AdvancedAIFramework.Navigation;
 public sealed partial class CharacterAgent
 {
     private readonly record struct StepKey(long Step, long Epoch, long Generation, long? Plan,
-        long RouteRevision, long Sequence);
+        long RouteRevision, long Sequence, long CustomRegistration);
 
     // Kept on the bound agent only. Stamp and CanWrite also check round, binding and owner.
-    private StepKey InputKey => new(context.SimulationStep,epoch,generation,context.ActivePlanId,
-        routeRevision,source == CombatSource.Policy ? ledger.Last.Sequence : 0);
+    private StepKey InputKey
+    {
+        get
+        {
+            // Keep the command's identity through Drive even if Tick completed the instance.
+            var custom = allowedActions.IsEmpty ? null : pending?.Action.Custom;
+            return new(context.SimulationStep,epoch,generation,context.ActivePlanId,routeRevision,
+                source == CombatSource.Policy ? ledger.Last.Sequence : custom?.Sequence ?? 0,
+                custom?.Action.RegistrationId ?? 0);
+        }
+    }
     private StepKey stepKey;
     private InputArbiter inputs;
     private InputBlock inputBlock;

@@ -236,6 +236,7 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         }
         task = next;
         Progress = Progress with { PlanId = context.ActivePlanId };
+        if (!allowedActions.IsEmpty && (!PrepareCustom() || !Staged)) return;
         if (YieldCombat()) return;
         // A handed-back human can start climbing while native AI owns it. Resolve
         // the exact item before planning, but transfer selection only on Claim.
@@ -288,6 +289,7 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
     public void OnActionInvalidated()
     {
         pending = null;
+        CancelCustom(CustomActionReason.Revoked);
         StopSource(CombatReason.Cancelled);
         if (!returned) owner = ControlOwner.Unclaimed;
         RevokeControl();

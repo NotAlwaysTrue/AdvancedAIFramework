@@ -20,6 +20,7 @@
     <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/WalkPolicy.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../LadderFireTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../FireTrial.cs" Condition="'$(Qualification)' != 'true'" />
+    <Compile Include="../CustomTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../ControlTrial.cs" Condition="'$(Qualification)' != 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(Qualification)' == 'true'">

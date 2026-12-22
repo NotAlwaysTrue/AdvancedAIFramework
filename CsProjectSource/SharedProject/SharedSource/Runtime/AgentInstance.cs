@@ -4,6 +4,11 @@ using AdvancedAIFramework.Scheduling;
 
 namespace AdvancedAIFramework.Runtime;
 
+internal interface IDecisionObserver<T>
+{
+    bool TryObserveForDecision(out T snapshot);
+}
+
 // Admission runs before the current lifetime or applied count can change.
 internal interface IStagedAction<A>
 {
@@ -217,6 +222,13 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
     : AgentInstance(registry, target, context, agent, options, group)
 {
     internal IObservationEnricher<T>? Enricher => enricher;
+    private bool ObserveDecision(out T value)
+    {
+        if (agent is IDecisionObserver<T> observer) return observer.TryObserveForDecision(out value);
+        value = agent.Observe();
+        return true;
+    }
+
     internal bool Capture(out GroupMember<T> member)
     {
         try
@@ -227,7 +239,9 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
                 Stop(AgentStopReason.InvalidTarget);
                 return false;
             }
-            member = new(Key, ++Context.DecisionId, agent.Observe());
+            long decision = ++Context.DecisionId;
+            if (!ObserveDecision(out var observation)) { member = default; return false; }
+            member = new(Key,decision,observation);
             return Running && member.Observation is not null;
         }
         catch (Exception ex)
@@ -268,7 +282,12 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
         if (request == null) request = new Request<T,A>(policy!, Context.DecisionId, expires, Options.InferenceTimeout);
         else request.Restart(Context.DecisionId, expires);
         Pending = request;
-        request.Observation = agent.Observe();
+        if (!ObserveDecision(out var observation))
+        {
+            if (Pending == request) { Pending = null; Skip(); }
+            return;
+        }
+        request.Observation = observation;
         if (request.Cancelled) return;
         enriching = enricher != null;
         if (enricher == null) { Enqueue(request); return; }

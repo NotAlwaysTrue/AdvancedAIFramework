@@ -7,6 +7,7 @@ using Microsoft.Xna.Framework;
 // Fresh process per repetition. Each case starts with a new binding and reset crew.
 internal sealed class TrialSequence(string mode, Action<string> log)
 {
+    CustomTrial custom;
     LadderFireTrial ladder;
     int ladderIndex;
     bool ladderFailure;
@@ -22,11 +23,12 @@ internal sealed class TrialSequence(string mode, Action<string> log)
     int nativeTicks, settling;
     static readonly string[] navigation = ["pure","control","preset","yield","yieldlock","parallel"];
     static readonly string[] boundaries = ["expire","cancel","identity","stun","rebind"];
-    internal static bool Handles(string name) => name is "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
+    internal static bool Handles(string name) => name is "custom" or "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
         navigation.Contains(name) || boundaries.Contains(name);
 
     public void Start(AICharacter[] actors, Vector2 origin)
     {
+        if (mode=="custom") { custom=new(actors,origin,log); return; }
         if (mode=="ladderbatch")
         {
             crew = actors;
@@ -131,6 +133,7 @@ internal sealed class TrialSequence(string mode, Action<string> log)
 
     public bool Tick()
     {
+        if (custom != null) return custom.Tick();
         if (ladder != null)
         {
             if (!ladder.Tick()) return false;

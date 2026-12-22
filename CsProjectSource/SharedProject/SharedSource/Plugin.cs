@@ -184,6 +184,8 @@ public partial class Plugin : IBarotraumaPlugin
         StopNavigation();
         RouteInterpreters.Clear();
         AgentRuntime.Registry.End(AgentStopReason.Unloaded);
+        CustomDataSource.Registry.Clear();
+        CustomActions.Registry.Clear();
         CharacterAgent.ControlAvailable = false;
         harmony.UnpatchSelf();
         Navigation.CharacterAgent.Trace = null;

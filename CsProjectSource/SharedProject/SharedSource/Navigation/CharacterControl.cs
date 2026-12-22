@@ -27,6 +27,7 @@ public sealed partial class CharacterAgent
 
     private void ResetControl()
     {
+        ResetCustom();
         epoch = Interlocked.Increment(ref nextEpoch);
         returned = transitioned = false;
         owner = ControlOwner.Unclaimed;
@@ -114,6 +115,17 @@ public sealed partial class CharacterAgent
 
     public ControlSnapshot Observe()
     {
+        if (capturing) throw new InvalidOperationException("Recursive observation.");
+        var snapshot = ObserveBase();
+        return allowedActions.IsEmpty ? snapshot : snapshot with
+        {
+            CustomActions = Directory(CustomActions.Registry.View),
+            Custom = customFeedback, LastCustomTerminal = lastCustom
+        };
+    }
+
+    private ControlSnapshot ObserveBase()
+    {
         RequireBinding();
         bool capture = observedDecision != context.DecisionId;
         var snapshot = ObserveMovement();
@@ -149,6 +161,8 @@ public sealed partial class CharacterAgent
             (!Able || owner != ControlOwner.Framework && yieldedEnemy == null ||
              command.ReturnCondition is { } check && !ArrivalMatches(check))) return false;
         if (command.Order == ControlOrder.Retake && (!Able || !CanJoin(command.Movement))) return false;
+        if (command.Custom is { } custom)
+            return assignment.SharedResource == null && CanRequest(custom);
         if (command.Request is not { } request) return true;
         if (!ledger.Accepts(request)) return false;
         if (request.Action == CombatAction.Resupply && assignment.SharedResource != null) return false;
@@ -174,7 +188,8 @@ public sealed partial class CharacterAgent
 
     bool IStagedAction<ControlIntent>.StillAuthorized(GroupAction<ControlIntent> action) =>
         pending == action && stagedPlan == context.ActivePlanId &&
-        ValidMovement(action.Action.Movement, action.ExclusiveResource);
+        ValidMovement(action.Action.Movement, action.ExclusiveResource) &&
+        (action.Action.Custom is not { } custom || CustomAuthorized(custom));
 
     bool IStagedAction<ControlIntent>.Stage(GroupAction<ControlIntent> action, double expires) => Stage(action, expires);
 
@@ -186,7 +201,10 @@ public sealed partial class CharacterAgent
                 !CanJoin(assignment.Action.Movement))
                 ControlEvents.Add(new(epoch, ControlOrder.Retake, ControlReason.InvalidRoute,
                     context.SimulationStep, context.ActivePlanId, Progress));
-            if (assignment.Action.Request is { } invalid)
+            if (assignment.Action.Custom is { } rejected)
+                Trace?.Invoke($"custom rejected binding={context.Id} step={context.SimulationStep} " +
+                    $"registration={rejected.Action.RegistrationId} sequence={rejected.Sequence}");
+            else if (assignment.Action.Request is { } invalid)
                 RequestEvents.Add(new(CombatSource.Policy, invalid.Sequence, CombatStatus.Rejected,
                     !ledger.Accepts(invalid) ? CombatReason.Replay : CombatReason.InvalidPayload,
                     null, 0, 0, expires));
@@ -206,6 +224,9 @@ public sealed partial class CharacterAgent
     {
         RequireBinding();
         if (context.GroupId.HasValue) throw new InvalidOperationException("Submit through the group plan.");
+        if (capturing || validatingCustom || executing?.Calling == true)
+            throw new InvalidOperationException("Cannot submit from a custom callback.");
+        if (action.Custom.HasValue) throw new InvalidOperationException("Custom actions require a policy decision.");
         Stage(new(new(context.Id, context.EpisodeId), action), double.MaxValue);
     }
 
@@ -237,6 +258,7 @@ public sealed partial class CharacterAgent
             next = movement = task;
             return true;
         }
+        CancelCustom(CustomActionReason.Revoked);
         StopSource(CombatReason.Cancelled);
         RevokeControl();
         if (!Staged || pending != assignment || !Able) return false;

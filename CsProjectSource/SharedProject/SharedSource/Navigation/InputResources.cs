@@ -12,7 +12,7 @@ public enum InputResource : ushort
 
 public enum InputBehavior : byte
 {
-    None, External, Navigation, Interaction, Clearance, Equipment, Aim, Attack, Vanilla, Steering
+    None, External, Navigation, Interaction, Clearance, Equipment, Aim, Attack, Vanilla, Steering, Custom
 }
 
 public enum InputBlock : byte

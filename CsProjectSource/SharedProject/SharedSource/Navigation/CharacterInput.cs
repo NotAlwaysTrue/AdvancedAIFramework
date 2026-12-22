@@ -240,8 +240,12 @@ public sealed partial class CharacterAgent
                 if (a.operate || a.intent.Interaction == Interaction.None) a.Interact();
                 else if (a.ownsUse) { a.ReleaseKey(InputType.Use); a.ownsUse = false; }
                 if (!a.CanWrite) return;
-                a.PrepareCombat(__0);
-                if (a.CanWrite) a.RecordCombat();
+                if (a.executing != null) a.ExecuteCustom(__0);
+                else
+                {
+                    a.PrepareCombat(__0);
+                    if (a.CanWrite) a.RecordCombat();
+                }
                 a.LogWrite("input");
             }
             catch (Exception ex) { a.FailControl(ex); }
@@ -308,7 +312,9 @@ public sealed partial class CharacterAgent
                     return;
                 }
                 a.PlanInputs(missing:true);
-                if (a.source == CombatSource.Vanilla || a.ledger.Active)
+                if (a.executing is { } run)
+                    a.PublishCustom(run,CustomActionStatus.Deferred,CustomActionReason.MissingPhase);
+                else if (a.source == CombatSource.Vanilla || a.ledger.Active)
                     a.PublishCombat(CombatStatus.Deferred, CombatReason.MissingInputPhase);
             }
             if (a == null) return;

@@ -5,7 +5,7 @@ using AdvancedAIFramework.Navigation;
 using AdvancedAIFramework.Runtime;
 using WeaponRank = AdvancedAIFramework.Navigation.CharacterAgent.WeaponRank;
 
-static class Program
+static partial class Program
 {
     private static int checks;
     static void Check(bool ok, string name)
@@ -644,6 +644,7 @@ static class Program
 
     static void Main()
     {
+        CustomExtensions();
         InputResources();
         MeleeSelection();
         AimAlignment();

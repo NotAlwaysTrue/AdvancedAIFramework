@@ -57,6 +57,8 @@ internal struct InputArbiter
     {
         var request = behavior switch
         {
+            B.Custom => new InputClaim(behavior,R.Crouch | R.Targeting | R.Shoot | R.Use |
+                R.Selection | R.Hands | R.Inventory),
             B.Equipment => new InputClaim(behavior,R.Hands | R.Inventory,R.Selection | R.Use | R.Aim | R.Shoot),
             B.Vanilla => new InputClaim(behavior,R.Targeting | R.Shoot | R.Hands | R.Inventory | R.Use,R.Selection),
             B.Aim or B.Attack => new InputClaim(behavior,R.Targeting | hands | (behavior == B.Attack ? R.Shoot : 0),

@@ -11,7 +11,7 @@
   </PropertyGroup>
   <Import Project="../CsProjectSource/BuildData.props" />
   <Import Project="../CsProjectSource/SharedProject/SharedItems.props" />
-  <ItemGroup><Compile Include="Program.cs" />
+  <ItemGroup><Compile Include="Program.cs" /><Compile Include="CustomExtensions.cs" />
     <Compile Include="../CsProjectSource/SharedProject/SharedSource/**/*.cs" />
     <Compile Include="../CsProjectSource/ClientProject/ClientSource/**/*.cs" />
   </ItemGroup>

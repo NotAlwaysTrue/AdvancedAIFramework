@@ -19,7 +19,7 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.0.0-e.11]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.1.0-preview]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
@@ -49,7 +49,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="[2.0.0-e.11]" PrivateAssets="all" />
+                  Version="[2.1.0-preview]" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.

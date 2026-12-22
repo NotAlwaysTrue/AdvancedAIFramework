@@ -1,4 +1,4 @@
-param([ValidateSet('ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
+param([ValidateSet('custom','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
 $ErrorActionPreference='Stop'
 $game=(Resolve-Path "$PSScriptRoot/Game").Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
@@ -30,6 +30,25 @@ foreach($name in $names){
  }elseif($name -eq 'PathFindingOverhaul'){
   $null=New-Item -ItemType Directory -Force "$mods/$name/Content/Texts"
   Copy-Item "$base/Content/Texts/English.xml" "$mods/$name/Content/Texts" -Force
+ }
+}
+if ($Mode -eq 'custom') {
+ Set-Content "$game/custom-examples.txt" $Examples
+ if ($Examples -ne 'None') {
+  $extra = switch ($Examples) {
+   'First' { 'Sensors','Sonar','Patrol' }
+   'Last' { 'Patrol','Sonar','Sensors' }
+   'Absent' { 'Patrol' }
+  }
+  foreach ($name in $extra) {
+   $src="$root/../AdvancedAIFramework.Templates/Examples/CustomExtensions/$name"
+   $pkg="$mods/$name"
+   $null=New-Item -ItemType Directory -Force "$pkg/bin/Windows/Client","$pkg/bin/Windows/Server"
+   Copy-Item "$src/filelist.xml","$src/PluginInfo.xml" $pkg -Force
+   Copy-Item "$src/bin/Windows/Client/*.dll" "$pkg/bin/Windows/Client" -Force
+   Copy-Item "$src/bin/Windows/Server/*.dll" "$pkg/bin/Windows/Server" -Force
+   $names+=@($name)
+  }
  }
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"

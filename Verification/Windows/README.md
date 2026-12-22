@@ -19,6 +19,12 @@ foreach ($mode in 'nav','staticnav','repair','cut','yield','fault','pending','sl
 & "$trial/Network.ps1"
 ~~~
 
+## Custom data and action trials
+
+After staging and building the trial plugins, run `& "$trial/Compat.ps1" -Mode custom`. The fixture checks reads, renewals, terminal receipts, equipment effects, callback failures, identity changes, batch decisions and group recovery. A pass requires the individual PASS markers and DONE custom. Build the sibling Templates device examples first for `-Examples First`, `-Examples Last` and `-Examples Absent`. These runs additionally bind the standalone patrol and check the sensor and device contracts across assemblies.
+
+Run `& "$trial/Network.ps1" -Mode custom -WayPoint -Clients 2` for the local dedicated server trial. Both clients need a valid independent session. A one-client run covers the authority split only. It cannot establish two-client acceptance.
+
 ## Character control preview
 
 Copy the complete Windows folder including ControlTrial.cs. Run the following from the same checkout after building the isolated plugins. The editor uses the first available non-player crew and the private server requests three bots. Swap requires three bots. For two-target comparisons keep the route fixed and exchange both the assigned target order and their initial positions.

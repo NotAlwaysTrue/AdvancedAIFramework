@@ -86,6 +86,7 @@ public readonly record struct ArrivalCheck(long Generation, long GoalVersion);
 public readonly record struct ControlIntent(Intent Movement, long Epoch, ControlOrder Order = ControlOrder.Keep,
     CombatSource Source = CombatSource.Off, CombatRequest? Request = null)
 {
+    public CustomActionRequest? Custom { get; init; }
     public ArrivalCheck? ReturnCondition { get; init; }
 
     internal bool ValidFor(long epoch, bool returned, string? resource)
@@ -93,6 +94,10 @@ public readonly record struct ControlIntent(Intent Movement, long Epoch, Control
         if (epoch != Epoch || !Enum.IsDefined(Order) || !Enum.IsDefined(Source) ||
             ReturnCondition.HasValue && Order != ControlOrder.Return ||
             Order == ControlOrder.Retake && !returned) return false;
+        if (Custom is { } custom)
+            return Order == ControlOrder.Keep && !returned && resource == null &&
+                Movement == new Intent(Movement.Version,Motion.Stop,default) && Source == CombatSource.Off &&
+                Request == null && custom.Valid(double.NegativeInfinity);
         if (Order == ControlOrder.Return || returned && Order == ControlOrder.Keep)
             return resource == null && Movement == new Intent(Movement.Version, Motion.Stop, default)
                 && Source == CombatSource.Off && Request == null;
@@ -129,6 +134,15 @@ public readonly record struct ControlSnapshot(Snapshot Movement, long Epoch, Con
     ControlCapabilities Capabilities, ImmutableArray<CharacterRef> Targets, CombatRequestFeedback Combat,
     ControlResult LastControl)
 {
+    private readonly ImmutableArray<CustomActionRef> customActions;
+    public ImmutableArray<CustomActionRef> CustomActions
+    {
+        get => customActions.IsDefault ? [] : customActions;
+        init => customActions = value;
+    }
+    public CustomDataSnapshot CustomData { get; init; }
+    public CustomActionFeedback? Custom { get; init; }
+    public CustomActionFeedback? LastCustomTerminal { get; init; }
     public bool Returned { get; init; }
     public InputDecision Input { get; init; }
     public CombatRequestFeedback LastTerminal { get; init; }
