@@ -96,7 +96,12 @@ public static class RouteInterpreters
     }
 
     public static bool TryInterpret<TPath>(NavigationRequest request, TPath path, out ImmutableArray<RouteNode> nodes)
+        => TryInterpret(request,path,out nodes,out _);
+
+    internal static bool TryInterpret<TPath>(NavigationRequest request, TPath path, out ImmutableArray<RouteNode> nodes,
+        out bool usedDefault)
     {
+        usedDefault = false;
         nodes = [];
         if (interpreting || path == null || Environment.CurrentManagedThreadId != Volatile.Read(ref thread)) return false;
         ImmutableArray<Entry> snapshot;
@@ -107,6 +112,7 @@ public static class RouteInterpreters
             foreach (var entry in snapshot)
                 if (!entry.Removed && entry.Type == typeof(TPath) &&
                     Try((IRouteInterpreter<TPath>)entry.Interpreter, request, path, out nodes)) return true;
+            usedDefault = true;
             return TryInterpretDefault(request, path, out nodes);
         }
         finally { interpreting = false; }

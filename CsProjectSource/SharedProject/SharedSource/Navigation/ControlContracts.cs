@@ -18,7 +18,7 @@ public enum CombatReason
 public enum ControlReason { None, Aborted, Arrived, Retaken, Displaced, InvalidRoute }
 
 [Flags]
-public enum ControlCapabilities { None = 0, Return = 1, Policy = 2, Vanilla = 4, Walk = 8, Stop = 16, Yield = 32 }
+public enum ControlCapabilities { None = 0, Return = 1, Policy = 2, Vanilla = 4, Walk = 8, Stop = 16, Yield = 32, LadderFire = 64 }
 
 public readonly record struct CharacterRef(EventScope Scope, ushort EntityId, long Revision);
 [Flags]
@@ -130,6 +130,7 @@ public readonly record struct ControlSnapshot(Snapshot Movement, long Epoch, Con
     ControlResult LastControl)
 {
     public bool Returned { get; init; }
+    public InputDecision Input { get; init; }
     public CombatRequestFeedback LastTerminal { get; init; }
     public ImmutableArray<FirearmState> Firearms { get; init; } = [];
     public ImmutableArray<CombatContact> Contacts { get; init; } = [];

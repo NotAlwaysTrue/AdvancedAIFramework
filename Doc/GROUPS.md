@@ -10,7 +10,7 @@ The runtime passes the shortened plan expiry to each character. A committed tran
 
 ## Create a team
 
-This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [2.0.0-e.10 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
+This example belongs in the [AAF template](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates). It uses the template's `MasterAgent` and `TeamPolicy` with AAF's `CharacterAgent` from the [2.1.0-g.1 reference package](NuGet/README.md). Call it from the authority's simulation thread during an active round. Pass a shared reservation book when several teams compete for the same stations.
 
 ```csharp
 using AdvancedAIFramework.API;

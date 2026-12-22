@@ -554,8 +554,97 @@ static class Program
         Check(!CharacterAgent.CombatWindow(stop with { Motion = Motion.Swim }, NavigationState.Following, false), "swim");
     }
 
+    static void InputResources()
+    {
+        for (int bit=0; bit<14; bit++)
+        {
+            var r = (InputResource)(1 << bit);
+            var write = new InputClaim(InputBehavior.Navigation,r);
+            var hold = new InputClaim(InputBehavior.Attack,0,r);
+            Check(write.Conflict(write) == r && hold.Conflict(hold) == 0, "resource ownership");
+            Check(write.Conflict(hold) == r && hold.Conflict(write) == r, "resource symmetry");
+        }
+
+        var a = new InputArbiter();
+        a.Navigate(false,null);
+        Check(a.TryAction(InputBehavior.Attack,InputResource.RightHand) && !a.TrySteer(), "aim over steering");
+        Check((a.Granted & InputResource.MoveX) != 0 && (a.Granted & InputResource.LeftHand) == 0, "one hand walk and shoot");
+        Check(!a.TryAction(InputBehavior.Equipment,InputResource.Hands), "one action bundle");
+        a = new(InputResource.RightHand);
+        a.Navigate(false,null);
+        Check(!a.TryAction(InputBehavior.Attack,InputResource.Hands) && a.Granted == InputResource.Movement &&
+            a.Blocker == InputBehavior.External && a.Conflict == InputResource.RightHand, "atomic hands");
+        foreach (var key in new[]{ InputResource.Use,InputResource.Aim,InputResource.Shoot })
+        {
+            a = new(key);
+            a.Navigate(false,null);
+            Check(!a.CombatAvailable(null) && !a.Operate(InputBehavior.Interaction), "external key preserved");
+        }
+        a = new();
+        a.Navigate(false,3);
+        Check(!a.CombatAvailable(4) && a.Conflict == InputResource.SecondarySelection, "other ladder");
+        a = new();
+        a.Navigate(false,3);
+        Check(a.CombatAvailable(3) && a.TryAction(InputBehavior.Aim,InputResource.RightHand,3) &&
+            !a.Granted.HasFlag(InputResource.Shoot), "preserve ladder");
+        foreach (var action in new[]{InputBehavior.Interaction,InputBehavior.Clearance})
+        {
+            a = new();
+            a.Navigate(false,null);
+            Check(a.Operate(action) && !a.CombatAvailable(null) && a.Blocker == action, "operation precedes combat");
+        }
+        var c = new RouteSegmentConstraint(1,RouteSegmentFlags.Ladder | RouteSegmentFlags.PauseCandidate,3,.25f,.75f);
+        bool Inside(RouteSegmentConstraint segment,float y, float x=0, float end=100) =>
+            CharacterAgent.InPauseRange(segment,default,new(0,end),new(x,y),12);
+        var engage = CombatRequest.FireDirection(1,CombatAction.Engage,Vector2.UnitX,90,3);
+        var refresh = engage with { Sequence=2, ExpiresAt=5 };
+        Check(CharacterAgent.SameAttack(engage,refresh) &&
+            !CharacterAgent.SameAttack(engage,refresh with { AimVector=Vector2.UnitY }) &&
+            !CharacterAgent.SameAttack(engage,refresh with { Action=CombatAction.EngageOnce }),
+            "aiming window follows only the same attack");
+        a = new(InputResource.PrimarySelection);
+        a.Navigate(false,null);
+        Check(!a.Operate(InputBehavior.Interaction) && a.Conflict == InputResource.PrimarySelection,
+            "preserve external selection");
+        a = new(InputResource.PrimarySelection | InputResource.Aim);
+        a.Navigate(false,null);
+        Check(a.Operate(InputBehavior.Interaction, InputResource.SecondarySelection) &&
+            a.Operation == InputResource.SecondarySelection && !a.CombatAvailable(null),
+            "release only our secondary selection");
+        var before = c with { PauseTo=1 };
+        var after = c with { Node=2, PauseFrom=0 };
+        Check(CharacterAgent.ContinuousPause(before,after) &&
+            !CharacterAgent.ContinuousPause(c,after) &&
+            !CharacterAgent.ContinuousPause(before,after with { LadderId=4 }) &&
+            !CharacterAgent.ContinuousPause(before,after with { Flags=RouteSegmentFlags.Transition }),
+            "only continuous approved ladder edges can overlap");
+        Check(Inside(c,50) && Inside(c,-50,end:-100), "both directions");
+        Check(!Inside(c,25) && !Inside(c,75) && !Inside(c,50,13) && !Inside(c,0,end:0), "open bounds");
+        Check(!Inside(c with { PauseFrom = float.NaN },50) && !Inside(c with { LadderId=null },50), "bad constraints");
+        for (int flags=0;flags<128;flags++)
+            Check(Inside(c with { Flags=(RouteSegmentFlags)flags },50) == (flags == 33), "positive authorization only");
+        var traffic = new PassageCoordinator();
+        Check(traffic.Request(3,9,1,false,true) && traffic.TryGetWaitingCount(9,3,out int none) && none==0,"alone");
+        Check(!traffic.Request(4,9,2,true,false) && traffic.TryGetWaitingCount(9,3,out int count) && count==1,"queued");
+        traffic.Release(3);
+        Check(!traffic.TryGetWaitingCount(9,3,out _),"no stale owner");
+
+        int granted = 0;
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i=0; i<100000; i++)
+        {
+            a = new();
+            a.Navigate(false,3);
+            if (a.CombatAvailable(3) && a.TryAction(InputBehavior.Attack,InputResource.Hands,3)) granted++;
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread()-start;
+        Check(allocated == 0 && granted == 100000, "steady arbitration allocations");
+        Console.WriteLine($"PASS G resource grants={granted} allocated={allocated}");
+    }
+
     static void Main()
     {
+        InputResources();
         MeleeSelection();
         AimAlignment();
         Control();

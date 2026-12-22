@@ -59,12 +59,19 @@ public sealed partial class CharacterAgent
         { ReleaseKey(InputType.Use); ownsUse = false; }
         if (intent.Interaction == Interaction.None) return;
         if (intent.Interaction != Interaction.HoldUse && intent.Sequence <= lastSequence) return;
+        if (Navigating(task.Motion) && intent.Interaction == Interaction.Select) acted = true;
         Report(ActionKind.Interaction,intent.Sequence,ActionStage.Requested,intent.Target);
         lastSequence = Math.Max(lastSequence, intent.Sequence);
         if (intent.Interaction == Interaction.Release)
         {
             bool matches = intent.Target == null || selected?.ID == intent.Target;
-            if (matches) Deselect();
+            if (matches)
+            {
+                if (Progress.State == NavigationState.Leaving && selected != null &&
+                    actor.SelectedSecondaryItem == selected && actor.IsClimbing)
+                    awaitingSupport = true;
+                Deselect();
+            }
             Report(ActionKind.Interaction,intent.Sequence,matches ? ActionStage.Completed : ActionStage.Rejected,intent.Target);
             return;
         }
@@ -110,6 +117,10 @@ public sealed partial class CharacterAgent
                 break;
             case Motion.Drop: d.Y = -1; break;
         }
+        bool paused = (pauseRequested || pausedLadder != null) && CommitPause(dt);
+        if (inputBlock == InputBlock.Budget && ladderPhase == LadderFirePhase.None)
+            ladderPhase = LadderFirePhase.Cooldown;
+        if (paused) d = Vector2.Zero;
         if (!anim.InWater && anim is HumanoidAnimController human)
         {
             // In simple physics UpdateAnim returns before ticking its swim-to-walk latch.
@@ -125,15 +136,19 @@ public sealed partial class CharacterAgent
                     human.swimmingStateLockTimer = .5f;
                 }
             }
-            if (combatAim && Math.Abs(actor.CursorPosition.X - actor.Position.X) > 10)
+            if (inputs.AimFacing && combatAim && Math.Abs(actor.CursorPosition.X - actor.Position.X) > 10)
                 human.TargetDir = actor.CursorPosition.X > actor.Position.X ? Direction.Right : Direction.Left;
-            else if (Math.Abs(d.X) > .1f) human.TargetDir = d.X > 0 ? Direction.Right : Direction.Left;
-            human.Crouching = intent.Crouch;
-            ownsCrouch = intent.Crouch;
+            else if (Math.Abs(d.X) > .1f && inputs.TrySteer()) human.TargetDir = d.X > 0 ? Direction.Right : Direction.Left;
+            if ((inputs.Movement & InputResource.Crouch) != 0)
+            {
+                human.Crouching = intent.Crouch;
+                ownsCrouch = intent.Crouch;
+            }
         }
         anim.IgnorePlatforms = ownsDown = intent.Motion == Motion.Drop ||
             (actor.IsClimbing && selected != null && actor.SelectedSecondaryItem == selected);
         anim.TargetMovement = actor.ApplyMovementLimits(d, anim.GetCurrentSpeed(intent.Run && actor.CanRun));
+        RecordInputs(paused);
         ownsMove = true;
         Commands++;
         LastExecutedPlanId = context.ActivePlanId;
@@ -194,6 +209,7 @@ public sealed partial class CharacterAgent
             $"passage={Progress.PassageId} state={Progress.State} writer={stage} vanilla={stage == "vanilla"} " +
             $"motion={intent.Motion} move={anim.TargetMovement} crouch={(anim as HumanoidAnimController)?.Crouching} " +
             $"drop={anim.IgnorePlatforms} use={actor.IsKeyDown(InputType.Use)} selected={actor.SelectedSecondaryItem?.ID ?? actor.SelectedItem?.ID} " +
+            $"inputBlock={inputBlock} mask={(int)inputs.Granted} conflictMask={(int)inputs.Conflict} ladderPhase={ladderPhase} " +
             $"attempts={Attempts} feedback={feedback} reason={Progress.Reason} combat={CombatState} enemy={CombatTargetId}");
     }
 
@@ -214,13 +230,15 @@ public sealed partial class CharacterAgent
             try
             {
                 if (!a.Claim(Writes.GetOrCreateValue(ai))) return;
-                if (a.ownsCrouch || a.intent.Crouch)
+                a.PlanInputs();
+                if (!a.keepExternalCrouch && (a.ownsCrouch || a.intent.Crouch))
                 {
                     a.actor.SetInput(InputType.Crouch, false, a.intent.Crouch);
                     a.ownsCrouch = a.intent.Crouch;
                 }
                 if (!a.CanWrite) return;
-                a.Interact();
+                if (a.operate || a.intent.Interaction == Interaction.None) a.Interact();
+                else if (a.ownsUse) { a.ReleaseKey(InputType.Use); a.ownsUse = false; }
                 if (!a.CanWrite) return;
                 a.PrepareCombat(__0);
                 if (a.CanWrite) a.RecordCombat();
@@ -289,6 +307,7 @@ public sealed partial class CharacterAgent
                     }
                     return;
                 }
+                a.PlanInputs(missing:true);
                 if (a.source == CombatSource.Vanilla || a.ledger.Active)
                     a.PublishCombat(CombatStatus.Deferred, CombatReason.MissingInputPhase);
             }
@@ -303,8 +322,9 @@ public sealed partial class CharacterAgent
                     a.LogWrite("yield");
                     return;
                 }
+                if (a.stepKey != a.InputKey) return;
                 a.Drive(dt);
-                if (a.CanWrite && a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
+                if (a.CanWrite && a.operate && a.Progress.State == NavigationState.Clearing) a.ApplyClearance(dt);
                 a.ready = false;
                 a.LogWrite("AAF");
             }

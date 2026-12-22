@@ -169,12 +169,12 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 var crew=Character.CharacterList.OfType<AICharacter>().Where(c=>c.IsOnPlayerTeam && c!=Character.Controlled && c.AIController is HumanAIController).OrderByDescending(c=>c.IsSecurity).ToArray();
                 if(ControlledTrial)
                 {
-                    if (mode is ("fire" or "station" or "suite") && Character.Controlled is { } observer)
+                    if (mode is ("ladderbatch" or "ladder" or "fire" or "station" or "suite") && Character.Controlled is { } observer)
                     {
                         var spawn=observer.WorldPosition-origin;
                         observer.AnimController.TargetMovement=Vector2.Zero;
                         observer.AnimController.Collider.ResetDynamics();
-                        observer.TeleportTo(origin+new Vector2(-400,110));
+                        observer.TeleportTo(origin+(mode is "ladderbatch" or "ladder" ? new Vector2(-2176,622) : new Vector2(-400,110)));
                         Log($"OBSERVER id={observer.ID} spawn={spawn} pos={observer.WorldPosition-origin}");
                     }
                     if (crew.Length == 2 && (WeaponMode || mode is "fire" or "melee" or "directed" or "swap" or "crossing"))

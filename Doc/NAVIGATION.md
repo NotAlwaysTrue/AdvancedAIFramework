@@ -30,6 +30,14 @@ return new ControlIntent(movement, snapshot.Epoch);
 
 Use `AdvancedAIFramework.Navigation` for these types. Positions default to world coordinates in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
 
+## Input resources and ladder fire
+
+A step grants movement and platform control first. Interaction and obstacle clearance take precedence over equipment, aim or attack. Gun handling requests the actual hand slots together with aiming, cursor and facing. A trigger additionally needs Shoot. A write conflicts with another write or a retained resource. Preserving the same secondary selection allows climbing and aiming to coexist. Movement steering writes facing only when targeting and external input leave it free. Read `ControlSnapshot.Input` or `CharacterAgent.LastInput` for the last submitted decision, resource masks, blocker and ladder phase. Use `RequestEvents` to confirm the component result.
+
+Set `EnablePolicyCombat` and `EnableLadderFire` on a CharacterAgent. For a direction or point request also enable `EnableDirectedFire`. Send Motion.Navigate with the same goal version and a Policy attack. Preserve its sequence and deadline across policy updates. LadderFire in ControlCapabilities indicates configuration only. Eligibility requires a current, complete path from the built-in interpreter or a validated service supplying SegmentConstraints. Manual paths, custom waypoint interpretations, native combat, simplified physics, wet climbs and uncertain occupancy cannot authorize a pause.
+
+The actor must already hold one loaded, non-charging firearm. A clear visual or directed shot can brake once per traversal of a dry ladder, away from exits and platforms. Two stable physical samples and an aiming step precede a trigger attempt. Stabilization is limited to 0.45 simulation seconds and the stop to 0.9 seconds. Loss of a valid request, ladder, clearance, exclusive passage or route ends the stop. The navigator keeps its route. A stopped step never extends a combat deadline.
+
 ## Character control
 
 Bind an `IPolicy<ControlSnapshot, ControlIntent>`. Keep game objects on the simulation thread. An ordinary decision returns the authorized movement and the observed epoch. The default source is Off. Engagement and tactical reload requests preserve the assigned movement. An explicit resupply request gives the executor a separate trip to a locker.

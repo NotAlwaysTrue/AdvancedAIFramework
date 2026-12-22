@@ -92,7 +92,7 @@ internal sealed class VanillaPathFinder(long round,bool isolated,Action<string> 
             return Failed(!request.ExcludedPassages.IsDefaultOrEmpty ? NavigationStatus.Denied : NavigationStatus.Unreachable);
         pathNodes = path.Nodes;
         }
-        if (!RouteInterpreters.TryInterpret<IReadOnlyList<WayPoint>>(request, pathNodes, out var nodes))
+        if (!RouteInterpreters.TryInterpret<IReadOnlyList<WayPoint>>(request, pathNodes, out var nodes, out bool builtIn))
             return Failed(NavigationStatus.Unreachable);
         float cost = 0;
         Vector2 position = request.Start;
@@ -105,6 +105,7 @@ internal sealed class VanillaPathFinder(long round,bool isolated,Action<string> 
         return new(NavigationStatus.Success, round, submitted, frame, cost, position)
         {
             Nodes = nodes,
+            SegmentConstraints = builtIn ? WayPointInterpreter.Constraints(nodes, request.Profile) : [],
             SubmarineOrigins = request.StartFrame != null || request.EndFrame != null
                 ? Submarine.Loaded.ToImmutableDictionary(s => s.ID, s => s.Position) : null
         };

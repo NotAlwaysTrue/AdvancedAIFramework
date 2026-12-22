@@ -10,11 +10,25 @@ public interface IPassageReservationService
 }
 
 /// <summary>Simulation-thread queue. A grant never overrides physical occupancy.</summary>
-public sealed class PassageCoordinator : IPassageReservationService
+public interface IPassagePressure
+{
+    bool TryGetWaitingCount(ushort passage, ushort exceptActor, out int count);
+}
+
+public sealed class PassageCoordinator : IPassageReservationService, IPassagePressure
 {
     private readonly Dictionary<ushort,(ushort Passage,long Step)> requests = [];
     private readonly Dictionary<ushort,ushort> owners = [];
     public int Count => requests.Count;
+
+    public bool TryGetWaitingCount(ushort passage, ushort exceptActor, out int count)
+    {
+        count = 0;
+        if (owners.GetValueOrDefault(passage) != exceptActor) return false;
+        foreach (var pair in requests)
+            if (pair.Key != exceptActor && pair.Value.Passage == passage) count++;
+        return true;
+    }
     public void Release(ushort character)
     {
         if (requests.Remove(character,out var old) && owners.GetValueOrDefault(old.Passage) == character)

@@ -31,6 +31,7 @@ public sealed partial class CharacterAgent
         returned = transitioned = false;
         owner = ControlOwner.Unclaimed;
         lastControl = default;
+        LastInput = default;
         pending = null;
         characters.Clear();
         issued.Clear();
@@ -122,12 +123,13 @@ public sealed partial class CharacterAgent
         if (controller is HumanAIController)
         {
             caps |= ControlCapabilities.Walk | ControlCapabilities.Stop;
-            if (EnablePolicyCombat && !policyFault) caps |= ControlCapabilities.Policy;
+            if (EnablePolicyCombat && !policyFault)
+                caps |= ControlCapabilities.Policy | (EnableLadderFire ? ControlCapabilities.LadderFire : 0);
             if (enableCombat && !vanillaFault)
                 caps |= ControlCapabilities.Vanilla | (YieldToVanillaCombat ? ControlCapabilities.Yield : 0);
         }
         return new(snapshot, epoch, owner, context.SimulationTime, caps, visibleTargets, requestFeedback, lastControl)
-            { LastTerminal = lastTerminal, Returned = returned, Contacts = contacts,
+            { Input = LastInput, LastTerminal = lastTerminal, Returned = returned, Contacts = contacts,
               Firearms = caps.HasFlag(ControlCapabilities.Policy) ? ObserveFirearms() : [] };
     }
 

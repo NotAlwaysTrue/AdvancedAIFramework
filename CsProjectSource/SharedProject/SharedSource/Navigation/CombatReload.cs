@@ -134,9 +134,11 @@ public sealed partial class CharacterAgent
                     target.GetItemAt(move.Slot) != move.Spent)) return false;
             if (move.Spent != null && !move.Swap &&
                 !actor.Inventory.TryPutItem(move.Spent, actor, [InvSlotType.Any])) return false;
-            if (!target.TryPutItem(move.Supply, move.Slot, allowSwapping: move.Swap, allowCombine: false, user: actor) ||
+            if (!CanWrite || !actor.HeldItems.Contains(gun.Item) || gun.Item.OwnInventory != target ||
+                !target.TryPutItem(move.Supply, move.Slot, allowSwapping: move.Swap, allowCombine: false, user: actor) ||
                 move.Supply.ParentInventory != target) return false;
         }
+        if (!CanWrite) return false;
         gun.ReloadTimer = ReloadWait(gun);
         gun.IsActive = true;
         return Loaded(gun);

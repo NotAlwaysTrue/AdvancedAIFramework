@@ -56,6 +56,7 @@ public sealed partial class CharacterAgent
             DropRoute();
             routeHandle = repaired.Route;
             passages = repaired.Passages;
+            BindConstraints(repaired,provider);
             safeThrough = -1;
             Accept(bound);
             return false;
@@ -71,6 +72,8 @@ public sealed partial class CharacterAgent
             }
             var result = done.Result;
             safeThrough = result.SafeThrough;
+            constraintsUntil = result.Valid && result.SegmentConstraintsValid && Progress.Node >= validationCursor
+                ? validationStarted + .25 : 0;
             Progress = Progress with { ValidatedFrame = result.SnapshotFrame };
             if (!result.Valid)
             {
@@ -85,6 +88,8 @@ public sealed partial class CharacterAgent
         if (validation == null)
         {
             validationCancel ??= new();
+            validationStarted = context.SimulationTime;
+            validationCursor = Progress.Node;
             validation = validator.ValidateRouteAsync(routeHandle!,Progress.Node,input,validationCancel.Token);
         }
         return Progress.Node <= safeThrough;

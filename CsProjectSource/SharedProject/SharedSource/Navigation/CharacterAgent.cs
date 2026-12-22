@@ -186,6 +186,8 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
     public void OnSimulationStep(float dt)
     {
         ready = false;
+        climbStep = false;
+        BeginInputStep();
         ReleaseCombatInputs();
         if (!PrepareControl(out var next)) return;
         PrepareSource();
@@ -271,6 +273,7 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
     private void RevokeControl()
     {
         ready = false;
+        EndLadderPause();
         if (generation == 0) return;
         foreach (var (kind,action) in stages.ToArray())
             Report(kind,action.Sequence,ActionStage.Interrupted,task.Goal?.ItemId ?? task.Target,"Authorization ended");

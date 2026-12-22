@@ -19,6 +19,7 @@ internal sealed class LiveQueries : IDisposable
         assembly.GetType("PathFindingOverhaul.NavMeshQuery")?.GetField("ApiMajor")?.GetRawConstantValue() is 2;
     private readonly ConstructorInfo profile, request;
     private readonly MethodInfo batch;
+    private readonly PropertyInfo segments, segmentValidation;
     private readonly PropertyInfo? exclusion, destruction, target;
     internal bool CanExclude => exclusion != null;
     internal bool CanDestroy => destruction != null;
@@ -42,6 +43,11 @@ internal sealed class LiveQueries : IDisposable
                     throw new NotSupportedException($"{name}.{value}");
             }
         }
+        if (api.GetField("SegmentConstraintsVersion")?.GetRawConstantValue() is not 1)
+            throw new NotSupportedException("PFO segment constraints V1 required");
+        CheckEnum<RouteSegmentFlags>("NavSegmentFlags");
+        segments = Api("RouteHandle").GetProperty("SegmentConstraints") ?? throw new MissingMemberException("SegmentConstraints");
+        segmentValidation = Api("RouteValidation").GetProperty("SegmentConstraintsValid") ?? throw new MissingMemberException("SegmentConstraintsValid");
         CheckEnum<RouteTag>("NavTag");
         CheckEnum<RouteAction>("NavAction");
         CheckEnum<RouteOperation>("NavOperation");
@@ -151,8 +157,9 @@ internal sealed class LiveQueries : IDisposable
         return output;
     }
 
-    internal static NavigationValidation Validation(object v) => new(Get<bool>(v,"Valid"),Get<int>(v,"FirstInvalid"),
-        Get<int>(v,"SafeThrough"),Get<int>(v,"SuffixStart"),Get<string?>(v,"Reason"),Get<ushort?>(v,"EntityId"),Get<long>(v,"SnapshotFrame"));
+    internal NavigationValidation Validation(object v) => new(Get<bool>(v,"Valid"),Get<int>(v,"FirstInvalid"),
+        Get<int>(v,"SafeThrough"),Get<int>(v,"SuffixStart"),Get<string?>(v,"Reason"),Get<ushort?>(v,"EntityId"),Get<long>(v,"SnapshotFrame"))
+        { SegmentConstraintsValid = segmentValidation.GetValue(v) is true };
     internal NavigationSearch Search(object v) => new(Read(Get<object>(v,"Result"),true),Get<IDisposable?>(v,"Search"));
     internal NavigationRepair Repair(object v) => new(Get<object>(v,"Kind").ToString()!,Read(Get<object>(v,"Result"),true),Get<float>(v,"ReusedDistance"));
     internal static NavigationEstimate Estimate(object v)
@@ -175,22 +182,57 @@ internal sealed class LiveQueries : IDisposable
     private static T Get<T>(object value, string key) => (T)value.GetType().GetProperty(key)!.GetValue(value)!;
     private static int Code(object value, string key) => Convert.ToInt32(Get<object>(value, key));
 
-    private NavigationResult Read(object value, bool findPath) =>
-        new((NavigationStatus)Code(value, "Status"), Get<long>(value, "RoundId"), Get<long>(value, "SubmitFrame"),
-            Get<long>(value, "SnapshotFrame"), Get<float>(value, "Cost"), Optional(value, "Point"))
+    private ImmutableArray<RouteSegmentConstraint> ReadSegments(IDisposable? route, ImmutableArray<RouteNode> nodes)
+    {
+        if (route == null || nodes.IsDefaultOrEmpty) return [];
+        var items = ImmutableArray.CreateBuilder<RouteSegmentConstraint>(nodes.Length);
+        foreach (object item in (IEnumerable)segments.GetValue(route)!)
         {
-            RequestId = Get<long>(value,"RequestId"),
-            Route = Get<IDisposable?>(value,"Route"),
-            Passages = Get<object?>(value,"Route") is { } route ?
-                Get<IEnumerable>(route,"Passages").Cast<object>().Select(Passage).ToImmutableArray() : [],
-            Truncated = Get<bool>(value,"Truncated"),
-            Expansions = Get<int>(value,"Expansions"),
-            Faces = Get<IEnumerable>(value,"Faces").Cast<object>().Select(Face).ToImmutableArray(),
-            Nodes = findPath ? Get<IEnumerable>(value, "Path").Cast<object>().Select(Node).ToImmutableArray() : [],
-            DestructionTarget = target?.GetValue(value) is { } t
-                ? new((NavigationDestruction)Code(t, "Kind"), Get<ushort?>(t, "EntityId"),
-                    Get<int?>(t, "Section"), Vector(t, "AimPoint")) : null
-        };
+            int index = Get<int>(item,"Node");
+            if (index != items.Count || index >= nodes.Length) return [];
+            int flags = Code(item,"Flags");
+            if ((flags & ~63) != 0) return [];
+            var segment = new RouteSegmentConstraint(index,(RouteSegmentFlags)flags,Get<ushort?>(item,"LadderId"),
+                Get<float>(item,"PauseFrom"),Get<float>(item,"PauseTo"));
+            if ((segment.Flags & RouteSegmentFlags.PauseCandidate) != 0 &&
+                (segment.Flags != (RouteSegmentFlags.Ladder | RouteSegmentFlags.PauseCandidate) ||
+                 index == 0 || nodes[index].Action != RouteAction.Climb || nodes[index].Interaction != null ||
+                 segment.LadderId is not > 0 || !(segment.PauseFrom >= 0 && segment.PauseTo <= 1 &&
+                    segment.PauseFrom < segment.PauseTo))) return [];
+            items.Add(segment);
+        }
+        return items.Count == nodes.Length ? items.MoveToImmutable() : [];
+    }
+
+    private NavigationResult Read(object value, bool findPath)
+    {
+        var handle = Get<IDisposable?>(value,"Route");
+        try
+        {
+            var nodes = findPath ? Get<IEnumerable>(value,"Path").Cast<object>().Select(Node).ToImmutableArray() : [];
+            return new((NavigationStatus)Code(value, "Status"), Get<long>(value, "RoundId"), Get<long>(value, "SubmitFrame"),
+                Get<long>(value, "SnapshotFrame"), Get<float>(value, "Cost"), Optional(value, "Point"))
+            {
+                RequestId = Get<long>(value,"RequestId"),
+                Route = handle,
+                SegmentConstraints = ReadSegments(handle,nodes),
+                Passages = handle != null ?
+                    Get<IEnumerable>(handle,"Passages").Cast<object>().Select(Passage).ToImmutableArray() : [],
+                Truncated = Get<bool>(value,"Truncated"),
+                Expansions = Get<int>(value,"Expansions"),
+                Faces = Get<IEnumerable>(value,"Faces").Cast<object>().Select(Face).ToImmutableArray(),
+                Nodes = nodes,
+                DestructionTarget = target?.GetValue(value) is { } t
+                    ? new((NavigationDestruction)Code(t, "Kind"), Get<ushort?>(t, "EntityId"),
+                        Get<int?>(t, "Section"), Vector(t, "AimPoint")) : null
+            };
+        }
+        catch
+        {
+            handle?.Dispose();
+            throw;
+        }
+    }
 
     private static RouteNode Node(object n) => new(Vector(n, "Position"), Get<long>(n, "FaceId"),
         (RouteTag)Code(n, "Tags"), (RouteAction)Code(n, "Action"), Get<ushort?>(n, "SubmarineId"), Get<ushort?>(n, "HullId"),

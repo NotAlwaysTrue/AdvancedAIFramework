@@ -19,7 +19,7 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.0.0-e.10]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.1.0-g.1]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
@@ -33,7 +33,7 @@ dotnet build MyCrew/CsProjectSource/ClientProject/WindowsClient.csproj -c Releas
 dotnet build MyCrew/CsProjectSource/ServerProject/WindowsServer.csproj -c Release "-p:RestoreAdditionalProjectSources=$feed"
 ```
 
-For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 2.0.1 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
+For Linux or macOS, replace `Windows` in the filenames with `Linux` or `Mac`. Enable AdvancedAIFramework above MyCrew. AAF uses the vanilla PathFinder and WayPoint graph by default. To use a navigation mesh, enable PathFinding Overhaul 2.1.0 above AAF. [AAF - Compat](COMPAT.md) activates automatically inside AAF.
 
 Run `mycrew_walk <characterEntityId> <horizontalDistance>` in single player or on the server. Positive distances move right and negative distances move left. The agent holds position on arrival. Use `aaf_list` to find the binding ID and `mycrew_release <bindingId>` to return control. This policy walks in a straight line. When enabled, PFO shares one session per round.
 
@@ -49,7 +49,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="[2.0.0-e.10]" PrivateAssets="all" />
+                  Version="[2.1.0-g.1]" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.

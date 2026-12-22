@@ -135,20 +135,22 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
             {
                 stage=1;
                 var port = int.Parse(Environment.GetEnvironmentVariable("JOINT_TEST_PORT") ?? "38258");
-                GameMain.Client=new GameClient("JointTest",new LidgrenEndpoint(IPAddress.Loopback,port),"Joint",default);
+                GameMain.Client=new GameClient(Environment.GetEnvironmentVariable("JOINT_TEST_NAME") ?? "JointTest",new LidgrenEndpoint(IPAddress.Loopback,port),"Joint",default);
                 GameMain.Client.ClientPeer.AutomaticallyAttemptedPassword=Environment.GetEnvironmentVariable("JOINT_TEST_PASSWORD");
                 Log("CONNECT");
             }
             if(stage>=1 && (int)(time*10)>sample)
             {
                 sample=(int)(time*10);
+                if (GameMain.Client?.ClientPeer == null && GUIMessageBox.VisibleBox is GUIMessageBox box)
+                    Log($"ERROR client disconnected {box.Header?.Text} {box.Text?.Text}");
                 Log($"CLIENT peer={GameMain.Client?.ClientPeer!=null} dialog={GUIMessageBox.VisibleBox?.GetType().Name} screen={Screen.Selected?.GetType().Name} authority={AgentRuntime.IsRunning} crew={Character.CharacterList.Count}");
                 if(mode=="regression" && Screen.Selected==GameMain.GameScreen) ObserveDebug();
                 if(Screen.Selected==GameMain.GameScreen)
                     foreach(var c in Character.CharacterList.Where(c=>mode!="regression" || c.IsOnPlayerTeam))
                     {
                         Log($"ACTOR id={c.ID} position={c.Position} hp={c.Vitality} move={c.AnimController.TargetMovement} selected={c.SelectedItem?.ID} climb={c.IsClimbing}");
-                        if (mode == "fire")
+                        if (mode is "fire" or "ladder")
                             foreach (var item in c.HeldItems)
                                 if (item.GetComponent<Barotrauma.Items.Components.RangedWeapon>() is { } gun)
                                     Log($"AMMO actor={c.ID} weapon={item.ID} rounds={item.OwnInventory?.AllItems.Count()} charge={gun.MaxChargeTime}");
@@ -166,26 +168,31 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                 sample=(int)time;
                 Log($"SERVER stage={stage} clients={GameMain.Server.ConnectedClients.Count} screen={Screen.Selected?.GetType().Name} authority={AgentRuntime.IsRunning} bots={Character.CharacterList.Count}");
             }
-            if(stage==0 && GameMain.Server.ConnectedClients.Count==1){stage=1;time=0;sample=0;Log("CONNECTED");}
+            int expected = Environment.GetEnvironmentVariable("JOINT_TEST_CLIENTS") == "2" ? 2 : 1;
+            if(stage==0 && GameMain.Server.ConnectedClients.Count==expected){stage=1;time=0;sample=0;Log("CONNECTED");}
             if(stage==1 && time>=4){
                 foreach(var command in new[]{"gamemode 0","sub AAF-PFO-NavLab",mode=="regression"?"botcount 2":"botcount 3","seed IxdvI76f","startgame"}) DebugConsole.ExecuteCommand(command);
                 stage=2;time=0;sample=0;
             }
             if(stage==2 && Screen.Selected==GameMain.GameScreen && Level.Loaded!=null)
             {permission=true;stage=3;time=0;sample=0;Submarine.LockX=Submarine.LockY=true;}
-            if(stage==3 && GameMain.Server.ConnectedClients.Any(c=>c.InGame))inGameTime+=dt;
+            if(stage==3 && GameMain.Server.ConnectedClients.Count(c=>c.InGame)==expected)inGameTime+=dt;
             if(stage==3 && time>3 && inGameTime>4)
             {
                 var sub=Submarine.MainSub;
                 origin=Hull.HullList.First(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")).WorldPosition-new Vector2(0,128);
                 if(mode!="regression")
                 {
-                    if(mode is "fire" or "handoff" or "station" or "suite")
+                    if(mode is "ladder" or "fire" or "handoff" or "station" or "suite")
                     {
                         // The observer can spawn between the shooter and the second target.
-                        var observer=GameMain.Server.ConnectedClients.Single().Character;
-                        observer.TeleportTo(origin+new Vector2(-400,110));
-                        Log($"OBSERVER id={observer.ID} pos={observer.WorldPosition-origin}");
+                        int index = 0;
+                        foreach (var client in GameMain.Server.ConnectedClients)
+                        {
+                            var observer = client.Character;
+                            observer.TeleportTo(origin+(mode == "ladder" ? new Vector2(-2176+index++*70,622) : new Vector2(-400,110)));
+                            Log($"OBSERVER id={observer.ID} pos={observer.WorldPosition-origin}");
+                        }
                     }
                     control=new(mode, Log);
                     control.Start(Character.CharacterList.OfType<AICharacter>()

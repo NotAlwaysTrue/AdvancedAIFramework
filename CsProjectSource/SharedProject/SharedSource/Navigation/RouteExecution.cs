@@ -16,7 +16,11 @@ public sealed partial class CharacterAgent
     private ImmutableArray<ushort> denied = [];
     private readonly Dictionary<ushort,(double Until,string Reason)> refusals = [];
     private IDisposable? routeHandle;
-    private long routeVersion;
+    private long routeVersion, routeRevision;
+    private ImmutableArray<RouteSegmentConstraint> constraints = [];
+    private double validationStarted, constraintsUntil;
+    private int validationCursor;
+    private bool climbStep;
     private int safeThrough;
     private Task<NavigationValidation>? validation;
     private CancellationTokenSource? validationCancel;
@@ -74,6 +78,9 @@ public sealed partial class CharacterAgent
         validationCancel = null;
         validation = null;
         routeHandle?.Dispose();
+        routeRevision++;
+        constraints = [];
+        constraintsUntil = 0;
         routeHandle = null;
         route = [];
         passages = [];
@@ -226,6 +233,7 @@ public sealed partial class CharacterAgent
         routeHandle = result.Route;
         routeVersion = NavigationServices.Version;
         passages = result.Passages;
+        BindConstraints(result,service);
         safeThrough = routeHandle == null ? int.MaxValue : -1;
         switch (result.Status)
         {
@@ -430,6 +438,7 @@ public sealed partial class CharacterAgent
             (n.Action == RouteAction.Climb && Math.Abs(delta.Y) <= 12) ||
             (n.Action is RouteAction.Walk or RouteAction.Stairs or RouteAction.Crouch &&
              Math.Abs(delta.X) < 12 && Math.Abs(delta.Y) < 55)) return null;
+        climbStep = bound.Node.Action == RouteAction.Climb;
         return Move(delta, n.Action, dt);
     }
 
@@ -447,7 +456,7 @@ public sealed partial class CharacterAgent
                 Progress = Progress with { Retries = 0, Reason = null };
             }
         }
-        if ((stalled += dt) >= 2) return Replan("No movement progress");
+        if ((stalled += StallElapsed(dt)) >= 2) return Replan("No movement progress");
         if (actor.IsClimbing)
         {
             Progress = Progress with { State = NavigationState.Climbing };
@@ -481,7 +490,6 @@ public sealed partial class CharacterAgent
         }
         landingPoint = landing;
         landingTime = 0;
-        awaitingSupport = true;
         return new(version, Motion.Stop, default, Interaction: Interaction.Release, Target: ladder.ID, Sequence: lastSequence + 1);
     }
 
@@ -524,7 +532,7 @@ public sealed partial class CharacterAgent
             if ((operating += dt) >= 3) return Replan("Door operation timeout", op.PassageId);
             if (acted || door.IsOpen || door.IsBroken) return Stop;
         }
-        acted = true;
+        // Commit acted only once the input prefix has actually handled this operation.
         Progress = Progress with { State = NavigationState.Operating };
         return new(version, Motion.Stop, default, Interaction: Interaction.Select, Target: item.ID, Sequence: lastSequence + 1);
     }

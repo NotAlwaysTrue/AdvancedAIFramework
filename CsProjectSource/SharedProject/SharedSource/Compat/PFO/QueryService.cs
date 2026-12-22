@@ -9,7 +9,8 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
     public string Provider => "PFO";
     public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions | NavigationCapabilities.Destruction |
         NavigationCapabilities.Validation | NavigationCapabilities.Incremental | NavigationCapabilities.Repair |
-        NavigationCapabilities.Estimation | NavigationCapabilities.Queries | NavigationCapabilities.Passages;
+        NavigationCapabilities.Estimation | NavigationCapabilities.Queries | NavigationCapabilities.Passages |
+        NavigationCapabilities.SegmentConstraints;
     internal bool HasSnapshot => queries.Ready;
     private NavigationStatus Admission(NavigationRequest request,CancellationToken token)
     {
@@ -22,7 +23,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
     {
         var status = Admission(r,token);
         if (status != NavigationStatus.Success) return new(false,cursor,cursor-1,0,status.ToString(),null,Frame);
-        var result = LiveQueries.Validation(await queries.Call("ValidateRouteAsync",route,cursor,queries.Input(r),token).ConfigureAwait(false));
+        var result = queries.Validation(await queries.Call("ValidateRouteAsync",route,cursor,queries.Input(r),token).ConfigureAwait(false));
         return Active ? result : new(false,cursor,cursor-1,0,"Round ended",null,Frame);
     }
 

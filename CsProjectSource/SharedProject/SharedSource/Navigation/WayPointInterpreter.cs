@@ -80,6 +80,57 @@ internal sealed class WayPointInterpreter : IRouteInterpreter<IReadOnlyList<WayP
         return true;
     }
 
+    // Derive only from the built-in interpreter, which verifies the actual ladder.
+    internal static ImmutableArray<RouteSegmentConstraint> Constraints(ImmutableArray<RouteNode> nodes, NavigationProfile profile)
+    {
+        if (!nodes.Any(n => n.Action == RouteAction.Climb)) return [];
+        var result = ImmutableArray.CreateBuilder<RouteSegmentConstraint>(nodes.Length);
+        float buffer = Math.Max(24, profile.GroundedSize.Y / 2);
+        ushort? ladder = null;
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            var n = nodes[i];
+            var flags = RouteSegmentFlags.None;
+            float from = 0, to = 0;
+            if (n.Action != RouteAction.Climb) ladder = null;
+            else if (n.Interaction is { Method: RouteOperation.Ladder } op)
+            {
+                ladder = op.ObjectId;
+                flags = RouteSegmentFlags.Ladder | RouteSegmentFlags.Interaction | RouteSegmentFlags.Transition;
+            }
+            else if (ladder.HasValue && i > 0 && nodes[i-1].SubmarineId == n.SubmarineId &&
+                Entity.FindEntityByID((ushort)n.FaceId) is WayPoint { ConnectedDoor: null, IsInWater: false })
+            {
+                flags = RouteSegmentFlags.Ladder;
+                if (nodes[i-1].HullId != n.HullId || nodes[i-1].Interaction is { Method: not RouteOperation.Ladder })
+                    flags |= RouteSegmentFlags.Transition;
+            }
+            result.Add(new(i,flags,ladder,from,to));
+        }
+        // Trim only the ends of a continuous run. Individual waypoints may be closer
+        // together than the collider height. Real landings are checked at execution.
+        for (int i=1; i<nodes.Length;)
+        {
+            if (result[i].Flags != RouteSegmentFlags.Ladder) { i++; continue; }
+            float start = nodes[i-1].Position.Y;
+            int direction = Math.Sign(nodes[i].Position.Y-start);
+            int end = i;
+            while (end+1 < nodes.Length && result[end+1].Flags == RouteSegmentFlags.Ladder &&
+                Math.Sign(nodes[end+1].Position.Y-nodes[end].Position.Y) == direction) end++;
+            float limit = direction*(nodes[end].Position.Y-start)-buffer;
+            for (; i<=end; i++)
+            {
+                float offset = direction*(nodes[i-1].Position.Y-start);
+                float dy = direction*(nodes[i].Position.Y-nodes[i-1].Position.Y);
+                if (dy <= 0) continue;
+                float from = Math.Max(0,(buffer-offset)/dy), to = Math.Min(1,(limit-offset)/dy);
+                if (from < to) result[i] = result[i] with { Flags = RouteSegmentFlags.Ladder | RouteSegmentFlags.PauseCandidate,
+                    PauseFrom = from, PauseTo = to };
+            }
+        }
+        return result.MoveToImmutable();
+    }
+
     private static Item? FindLadder(WayPoint w, WayPoint prior, Vector2 pos, Vector2 from)
     {
         if ((w.Ladders ?? prior.Ladders)?.Item is { } linked) return linked;

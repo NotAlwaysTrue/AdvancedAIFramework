@@ -96,17 +96,29 @@ public sealed partial class CharacterAgent
             return;
         }
         if (policy ? policyFault : vanillaFault) { PublishCombat(CombatStatus.Faulted, CombatReason.Fault); return; }
-        // Route operations (including ladders and doors) own input until the
-        // navigator hands back a Stop within interaction range.
+        // Supply travel keeps the navigator until the actual work point.
         if (policy && ledger.Last.Action == CombatAction.Resupply && Navigating(task.Motion))
         {
             PublishCombat(CombatStatus.Deferred, CombatReason.SeekingSupply);
             return;
         }
-        if (!CombatWindow(intent, Progress.State, HumanAIController.DisableCrewAI || actor.IsClimbing ||
-            !actor.AnimController.OnGround || actor.AnimController.InWater || awaitingSupport || acted ||
-            actor.SelectedItem != null || actor.SelectedSecondaryItem != null || actor.IsKeyDown(InputType.Use) ||
-            actor.IsKeyDown(InputType.Aim) || actor.IsKeyDown(InputType.Shoot)))
+        bool climbing = actor.IsClimbing;
+        bool busy = awaitingSupport || acted || actor.SelectedItem != null ||
+            (!climbing && actor.SelectedSecondaryItem != null);
+        if (HumanAIController.DisableCrewAI) inputBlock = InputBlock.Disabled;
+        else if (!inputs.CombatAvailable(climbing ? selected?.ID : null)) inputBlock = InputBlock.Resources;
+        else if (intent.Interaction != Interaction.None || busy || Progress.State == NavigationState.Clearing)
+            inputBlock = InputBlock.Operation;
+        else if (actor.AnimController.InWater || keepExternalCrouch || intent.Crouch)
+            inputBlock = InputBlock.Posture;
+        else if (climbing)
+        {
+            if (!policy || !EnableLadderFire || !ledger.Last.Attacking) inputBlock = InputBlock.Disabled;
+            else inputBlock = LadderPermission();
+        }
+        else if (!CombatWindow(intent, Progress.State, !actor.AnimController.OnGround))
+            inputBlock = InputBlock.Posture;
+        if (inputBlock != InputBlock.None)
         {
             if (!policy) { CombatState = VanillaCombatState.Deferred; CombatTargetId = null; }
             PublishCombat(CombatStatus.Deferred, CombatReason.Conflict);
@@ -115,9 +127,12 @@ public sealed partial class CharacterAgent
 
         try
         {
-            if (policy && ledger.Last.Action is CombatAction.TacticalReload or CombatAction.Resupply) ExecuteSupply();
-            else if (policy) Engage(human, dt);
-            else
+            if (policy && ledger.Last.Action is CombatAction.TacticalReload or CombatAction.Resupply)
+            {
+                if (Grant(InputBehavior.Equipment)) ExecuteSupply();
+            }
+            else if (policy) Engage(human, dt, climbing);
+            else if (Grant(InputBehavior.Vanilla))
             {
                 CombatTargetId = null;
                 RunCombat(human, dt);
@@ -134,7 +149,8 @@ public sealed partial class CharacterAgent
         }
         finally
         {
-            if (Active.GetValueOrDefault(controller) == this && Owns && AgentRuntime.Registry.Authority())
+            if (inputs.Action is InputBehavior.Aim or InputBehavior.Attack or InputBehavior.Vanilla &&
+                Active.GetValueOrDefault(controller) == this && Owns && AgentRuntime.Registry.Authority())
             {
                 combatAim = actor.IsKeyDown(InputType.Aim);
                 combatShoot = actor.IsKeyDown(InputType.Shoot);
@@ -443,7 +459,7 @@ public sealed partial class CharacterAgent
         }
     }
 
-    private void Engage(HumanAIController human, float dt)
+    private void Engage(HumanAIController human, float dt, bool climbing)
     {
         var request = ledger.Last;
         selectedWeapon = null;
@@ -454,12 +470,14 @@ public sealed partial class CharacterAgent
         var delta = enemy == null ? request.Delta(actor.WorldPosition) : enemy.WorldPosition - actor.WorldPosition;
         if (request.Extended && request.Aim != AimMode.Direction && !(delta.LengthSquared() is > 0 and <= GunRange * GunRange))
         { PublishCombat(CombatStatus.Deferred, CombatReason.OutOfRange); return; }
-        var (weapon, aim, reason, equip, reload) = SelectWeapon(enemy, delta);
+        var choice = climbing ? LadderWeapon(enemy,delta) : SelectWeapon(enemy, delta);
+        var (weapon, aim, reason, equip, reload) = choice;
         selectedWeapon = weapon?.Item.ID;
         if (!aim) { PublishCombat(CombatStatus.Deferred, reason); return; }
         if (!CanWrite || !ledger.Active || ledger.Last != request || context.SimulationTime >= ledger.Deadline || request.NeedsEnemy && Resolve(request.Target) != enemy) return;
         if (equip != InvSlotType.None && weapon != null)
         {
+            if (!Grant(InputBehavior.Equipment)) return;
             bool equipped = EquipWeapon(weapon.Item, equip);
             if (CanWrite && ledger.Active && ledger.Last == request)
                 PublishCombat(CombatStatus.Deferred, equipped ? CombatReason.Equipping : CombatReason.Conflict);
@@ -467,16 +485,25 @@ public sealed partial class CharacterAgent
         }
         if (reload != null && weapon is RangedWeapon gun)
         {
+            if (!Grant(InputBehavior.Equipment)) return;
             bool loaded = ReloadGun(gun, reload);
             if (CanWrite && ledger.Active && ledger.Last == request)
                 PublishCombat(CombatStatus.Deferred, loaded ? CombatReason.Reloading : CombatReason.Conflict);
             return;
         }
+        if (climbing && !PreparePause((RangedWeapon)weapon!)) return;
+        if (!Grant(weapon == null || climbing && !ladderReady ? InputBehavior.Aim : InputBehavior.Attack,
+                weapon?.Item)) { pauseRequested = false; return; }
         actor.CursorPosition = (request.Aim == AimMode.Direction ? actor.AnimController.AimSourcePos : actor.Position) + delta;
         actor.SetInput(InputType.Aim, false, true);
         combatAim = true;
         if (weapon == null) { PublishCombat(CombatStatus.Deferred, reason); return; }
-        if (request.Extended && weapon is RangedWeapon ranged)
+        if (climbing && !ladderReady)
+        {
+            PublishCombat(CombatStatus.Deferred, CombatReason.Conflict);
+            return;
+        }
+        if ((climbing || request.Extended) && weapon is RangedWeapon ranged)
         {
             if (!Acquire())
             {
@@ -486,14 +513,21 @@ public sealed partial class CharacterAgent
             var blocked = !actor.HeldItems.Contains(ranged.Item) || ranged.Item.Condition <= 0 ||
                 ranged.ReloadTimer > 0 || !Loaded(ranged) ? CombatReason.NoWeapon :
                 CheckFireLine(ranged, enemy, delta);
-            if (blocked != CombatReason.None) { PublishCombat(CombatStatus.Deferred, blocked); return; }
+            if (blocked != CombatReason.None)
+            {
+                if (climbing && blocked != CombatReason.Conflict) pauseRequested = false;
+                PublishCombat(CombatStatus.Deferred, blocked);
+                return;
+            }
         }
         if (!CanWrite || !ledger.Active || ledger.Last != request || request.NeedsEnemy && Resolve(request.Target) != enemy ||
             context.SimulationTime >= ledger.Deadline) return;
         // Below MaxChargeTime native Use only requests another charge tick.
         // Reserve the single attempt for the actual trigger after warm-up.
         bool charging = NeedsCharge(weapon);
+        if (climbing && (LadderPermission() != InputBlock.None || !pauseRequested)) { pauseRequested = false; return; }
         if (!charging && !ledger.Begin(context.SimulationStep, context.SimulationTime)) return;
+        if (climbing) ladderPhase = LadderFirePhase.Firing;
         actor.SetInput(InputType.Shoot, false, true);
         combatShoot = true;
         bool used = weapon.Item.UseItemComponent(weapon, dt, actor);

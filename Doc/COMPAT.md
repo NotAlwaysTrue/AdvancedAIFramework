@@ -1,13 +1,14 @@
 # Navigation compatibility in the CharacterAgent preview
 
-Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.0.0-e.10 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [control contract](NAVIGATION.md#character-control). Rebuild consumers even when the runtime manifest still reads 2.0.0. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.1.0-g.1 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [control contract](NAVIGATION.md#character-control). Rebuild consumers against the matching 2.1.0 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
 | Available provider | Selection | Supported work |
 | --- | --- | --- |
 | AAF alone | Built-in WayPoint graph | Ordinary character paths and costs, custom interpreters |
-| PFO 1.1.10, 1.1.11 or 1.1.12 | Built-in WayPoint graph | AAF bypasses legacy query and patched PathFinder entry points |
-| PFO 2.0.0 or 2.0.1 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries and passage metadata |
+| PFO 2.1.0 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries, passage metadata and V1 segment constraints |
 | Third-party service | Exclusive registration | Check Provider, Capabilities and the corresponding optional interfaces |
+
+Use matching builds of PFO and its Core assembly. The bridge requires segment constraints V1. Rebuild policy mods and templates together. Mixed versions are unsupported.
 
 A live PFO 2 session that loses its round binding enters recovery. AAF retries after 0.1, 0.2 and 0.4 seconds, then every 0.5 seconds up to NavigationServices.RecoveryTimeoutSeconds (default 5). A timeout is terminal for that recovery attempt. Do not switch an active task to a less capable provider. Read NavigationServices.SelectionReason and Version and discard results from previous registrations, rounds, episodes, goals or grants.
 
@@ -24,4 +25,4 @@ A live PFO 2 session that loses its round binding enters recovery. AAF retries a
 
 ## Rollback
 
-Keep the previous runtime and compiler packages together. Restore the entire earlier set and rebuild dependent mods. Remove the Core runtime from the old PFO installation. Legacy WayPoint fallback only covers AAF navigation selection.
+Restore a complete matching set of runtime mods, Core assembly and compiler packages. Rebuild dependent plugins. To disable intentional stops on ladders in this release, leave `EnableLadderFire` off on new agents.

@@ -7,6 +7,9 @@ using Microsoft.Xna.Framework;
 // Fresh process per repetition. Each case starts with a new binding and reset crew.
 internal sealed class TrialSequence(string mode, Action<string> log)
 {
+    LadderFireTrial ladder;
+    int ladderIndex;
+    bool ladderFailure;
     FireTrial fire;
     StationTrial station;
     SessionTrial session;
@@ -19,11 +22,19 @@ internal sealed class TrialSequence(string mode, Action<string> log)
     int nativeTicks, settling;
     static readonly string[] navigation = ["pure","control","preset","yield","yieldlock","parallel"];
     static readonly string[] boundaries = ["expire","cancel","identity","stun","rebind"];
-    internal static bool Handles(string name) => name is "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
+    internal static bool Handles(string name) => name is "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
         navigation.Contains(name) || boundaries.Contains(name);
 
     public void Start(AICharacter[] actors, Vector2 origin)
     {
+        if (mode=="ladderbatch")
+        {
+            crew = actors;
+            offset = origin;
+            ladder = new(crew,offset,log,0);
+            return;
+        }
+        if (mode=="ladder"){ladder=new(actors,origin,log);return;}
         if (mode=="fire"){fire=new(actors,origin + new Vector2(0,366),log);return;}
         if (mode=="station"){station=new(actors,origin,log);return;}
         if (mode=="session"){session=new(actors,origin,log);return;}
@@ -120,6 +131,19 @@ internal sealed class TrialSequence(string mode, Action<string> log)
 
     public bool Tick()
     {
+        if (ladder != null)
+        {
+            if (!ladder.Tick()) return false;
+            if (mode != "ladderbatch") return true;
+            ladderFailure |= !ladder.Passed;
+            if (++ladderIndex == 26)
+            {
+                log(ladderFailure ? "ERROR ladderbatch" : "DONE ladderbatch");
+                return true;
+            }
+            ladder = new(crew,offset,log,ladderIndex);
+            return false;
+        }
         if (fire != null) return fire.Tick();
         if (station != null) return station.Tick();
         if (session != null) return session.Tick();

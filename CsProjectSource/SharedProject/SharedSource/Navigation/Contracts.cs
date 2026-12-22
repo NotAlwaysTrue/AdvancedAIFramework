@@ -42,6 +42,18 @@ public sealed record NavigationDestructionTarget(NavigationDestruction Kind, ush
             _ => false
         };
 }
+[Flags]
+public enum RouteSegmentFlags : ushort
+{
+    None = 0, Ladder = 1, Interaction = 2, Gate = 4,
+    Transition = 8, ForcedMovement = 16, PauseCandidate = 32
+}
+
+/// <summary>Incoming edge at Node. Only Ladder | PauseCandidate permits considering a pause
+/// strictly between the normalized endpoints, subject to live validation.</summary>
+public readonly record struct RouteSegmentConstraint(int Node, RouteSegmentFlags Flags, ushort? LadderId,
+    float PauseFrom, float PauseTo);
+
 public enum RouteAction { Walk, Swim, Steer, Climb, Stairs, Drop, Door, BreakDoor, Breach, Dock, Ascend, Crouch }
 [Flags]
 public enum RouteTag : ushort
@@ -80,6 +92,7 @@ public sealed record NavigationResult(NavigationStatus Status, long RoundId, lon
     float Cost = float.PositiveInfinity, Vector2? Point = null)
 {
     public IDisposable? Route { get; init; }
+    public ImmutableArray<RouteSegmentConstraint> SegmentConstraints { get; init; } = [];
     public ImmutableArray<NavigationPassage> Passages { get; init; } = [];
     public ImmutableArray<MeshFace> Faces { get; init; } = [];
     public bool Truncated { get; init; }
@@ -98,7 +111,7 @@ public sealed record NavigationResult(NavigationStatus Status, long RoundId, lon
 public enum NavigationCapabilities
 {
     None = 0, Exclusions = 1, Destruction = 2, Validation = 4, Incremental = 8, Repair = 16,
-    Estimation = 32, Queries = 64, Passages = 128
+    Estimation = 32, Queries = 64, Passages = 128, SegmentConstraints = 256
 }
 public enum NavigationQueryKind { ProjectPoint, CanTraverse, IsReachable, GetPathCost, FindPath, QueryLocalMesh }
 public sealed record NavigationBudget(int MaxExpansions = 0,TimeSpan Timeout = default,bool Throughput = false);
@@ -108,7 +121,10 @@ public sealed record MeshFace(long FaceId,Vector2 A,Vector2 B,Vector2 C,RouteTag
     ushort? HullId,bool Traversable,ImmutableArray<MeshEdge> Edges);
 public readonly record struct NavigationPassage(int Node,ushort Id,Vector2 Entrance,Vector2 Exit,Vector2? WaitAt,float Distance);
 public sealed record NavigationValidation(bool Valid,int FirstInvalid,int SafeThrough,int SuffixStart,
-    string? Reason,ushort? EntityId,long SnapshotFrame);
+    string? Reason,ushort? EntityId,long SnapshotFrame)
+{
+    public bool SegmentConstraintsValid { get; init; }
+}
 public sealed record NavigationSearch(NavigationResult Result,IDisposable? Search);
 public sealed record NavigationRepair(string Kind,NavigationResult Result,float ReusedDistance);
 public enum Reachability { Complete, WorkPoint, Unknown, Unreachable }

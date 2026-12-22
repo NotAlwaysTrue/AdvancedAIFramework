@@ -6,7 +6,7 @@ namespace AdvancedAIFramework.Navigation;
 internal sealed class VanillaNavigationService(long round) : INavigationService
 {
     public string Provider => "WayPoint";
-    public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions;
+    public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions | NavigationCapabilities.SegmentConstraints;
     private const int Capacity = 256;
     private readonly object gate = new();
     private readonly Queue<Batch> pending = new();
