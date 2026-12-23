@@ -75,6 +75,8 @@ public readonly record struct NavigationRequest(NavigationProfile Profile, Vecto
     ImmutableArray<ushort> ExcludedPassages = default, long DeniedFrame = 0)
 {
     public bool Excludes(ushort id) => !ExcludedPassages.IsDefaultOrEmpty && ExcludedPassages.Contains(id);
+    /// <summary>Validation and repair only. Set for a humanoid settled on a dry, level deck.</summary>
+    public ushort? GroundedHullId { get; init; }
     public long RequestId { get; init; }
     public float Radius { get; init; } = 256;
     public int MaxFaces { get; init; } = 512;

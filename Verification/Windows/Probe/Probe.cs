@@ -13,6 +13,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     Item device,cutter,tank,screwdriver;
     Door barrier;
     bool authorized,started;
+    long beforeReset;
     int cuts;
     string fault;
     static bool withholding;
@@ -334,7 +335,15 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                         }
                     }
                 }
-                if(stage==3 && time>.18f && mode is not ("cut" or "repair" or "fault"))
+                if (mode == "controllerreset" && stage == 3 &&
+                    agent.Progress is { State: NavigationState.Following, ValidatedFrame: > 0 } progress)
+                {
+                    stage++;
+                    beforeReset = progress.Request;
+                    ((HumanAIController)actor.AIController).Reset();
+                    Log($"CONTROLLER reset request={beforeReset} node={progress.Node} pos={Local}");
+                }
+                if(stage==3 && time>.18f && mode is not ("cut" or "repair" or "fault" or "controllerreset"))
                 {
                     stage++;
                     enemy.SetOriginalTeamAndChangeTeam(CharacterTeamType.Team2,true);
@@ -373,6 +382,9 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 if(time>(mode is "repair" or "cut"?30:mode=="engage"?185:mode is "hold" or "still" or "local" or "staticnav"?95:14) || completed>0 && (mode!="local" || eliminated) && time>finishTime+3)
                 {
                     stage=-1;
+                    if (mode == "controllerreset" && (beforeReset == 0 || agent.Progress.Request <= beforeReset ||
+                        !firstArrival || failed || !agent.Progress.Arrived))
+                        throw new Exception($"Reset did not recover a fresh route: before={beforeReset} {Summary()}");
                     var events=agent.Receipts.Read();
                     Log($"EVENTS count={events.Events.Length} missing={events.MissingFrom} verified={agent.Progress.ValidatedFrame} generation={agent.Progress.Generation} request={agent.Progress.Request} attempts={agent.CombatEvents.Read().Events.Count(e=>e.Value.Shooting)}");
                     foreach(var ev in events.Events) Log($"EVENT {ev}");
@@ -469,6 +481,6 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
            _ => new Intent(s.Version, Motion.Navigate, default){Goal=new NavigationGoal(s.Goal,s.Version){SearchSlice=fault=="slices" && !resumed ? 1 : 0, AllowedDestruction=authorized?NavigationDestruction.Door:0}}
         };
         return ValueTask.FromResult(new ControlIntent(movement, input.Epoch,
-            Source: mode is "repair" or "cut" or "fault" ? CombatSource.Off : CombatSource.Vanilla));
+            Source: mode is "repair" or "cut" or "fault" or "controllerreset" ? CombatSource.Off : CombatSource.Vanilla));
     }
 }

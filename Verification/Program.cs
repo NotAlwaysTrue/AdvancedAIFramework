@@ -642,8 +642,22 @@ static partial class Program
         Console.WriteLine($"PASS G resource grants={granted} allocated={allocated}");
     }
 
-    static void Main()
+    static void PfoBridge(string path)
     {
+        var assembly = System.Reflection.Assembly.LoadFrom(Path.GetFullPath(path));
+        using var bridge = new AdvancedAIFramework.Compat.Pfo.LiveQueries(assembly);
+        var request = new NavigationRequest(new(new(12,24),new(12,24),default,12,0,true,true,false,true,true,32,"human"),
+            new(5,10),new(15,10));
+        var grounded = bridge.Input(request with { GroundedHullId = 42 });
+        var property = grounded.GetType().GetProperty("GroundedHullId") ?? throw new MissingMemberException("GroundedHullId");
+        Check(property.GetValue(grounded) is ushort id && id == 42,"PFO grounded hull");
+        Check(property.GetValue(bridge.Input(request)) == null,"PFO no contact");
+        Console.WriteLine("PASS PFO grounded hull and absent contact");
+    }
+
+    static void Main(string[] args)
+    {
+        if (args is ["--pfo",var path]) PfoBridge(path);
         CustomExtensions();
         InputResources();
         MeleeSelection();

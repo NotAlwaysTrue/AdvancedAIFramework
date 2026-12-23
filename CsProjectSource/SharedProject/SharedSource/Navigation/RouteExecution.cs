@@ -291,6 +291,16 @@ public sealed partial class CharacterAgent
     private Intent StepNavigation(float dt)
     {
         if (Progress.State == NavigationState.Failed) return Stop;
+        if (resetGeneration == generation && generation != 0)
+        {
+            resetGeneration = 0;
+            EndLadderPause();
+            denied = [];
+            refusals.Clear();
+            blocked = false;
+            bestGoalDistance = destination.Delta(actor).Length();
+            return Replan("Controller reset",cleared:true);
+        }
         if (task.Motion == Motion.Navigate && NavigationServices.Current == null)
         {
             if (NavigationServices.RecoveryFailed)

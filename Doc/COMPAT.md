@@ -5,10 +5,14 @@ Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.1.0-preview and th
 | Available provider | Selection | Supported work |
 | --- | --- | --- |
 | AAF alone | Built-in WayPoint graph | Ordinary character paths and costs, custom interpreters |
-| PFO 2.1.0 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries, passage metadata and V1 segment constraints |
+| PFO 2.1.1 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries, passage metadata and V1 segment constraints |
 | Third-party service | Exclusive registration | Check Provider, Capabilities and the corresponding optional interfaces |
 
 Use matching builds of PFO and its Core assembly. The bridge requires segment constraints V1. Rebuild policy mods and templates together. Mixed versions are unsupported.
+
+The updated PFO 2.1.1 and AAF 2.1.0-preview sources add an optional `GroundedHullId` to validation and repair requests. Use matching local builds for this feature. The bridge detects the property at runtime. Earlier API 2 builds with segment constraints V1 still load but lack the additional deck checks. Use a fresh NuGet package directory for rebuilt packages with the same version.
+
+CharacterAgent supplies the hull only on stable dry floor contact outside a docking transfer. PFO can reject a route after a deck change or an overshot stair landing. AAF repairs from the current position. A player-team controller reset cancels the prepared navigation input and causes a fresh route request on the next authorized navigation step. Point goals require entry into the destination hull. The PFO query checks airlock clearance, while AAF handles door interaction and steering.
 
 A live PFO 2 session that loses its round binding enters recovery. AAF retries after 0.1, 0.2 and 0.4 seconds, then every 0.5 seconds up to NavigationServices.RecoveryTimeoutSeconds (default 5). A timeout is terminal for that recovery attempt. Do not switch an active task to a less capable provider. Read NavigationServices.SelectionReason and Version and discard results from previous registrations, rounds, episodes, goals or grants.
 

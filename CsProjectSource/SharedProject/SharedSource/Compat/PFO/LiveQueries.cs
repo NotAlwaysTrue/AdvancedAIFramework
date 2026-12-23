@@ -20,7 +20,7 @@ internal sealed class LiveQueries : IDisposable
     private readonly ConstructorInfo profile, request;
     private readonly MethodInfo batch;
     private readonly PropertyInfo segments, segmentValidation;
-    private readonly PropertyInfo? exclusion, destruction, target;
+    private readonly PropertyInfo? exclusion, destruction, target, groundedHull;
     internal bool CanExclude => exclusion != null;
     internal bool CanDestroy => destruction != null;
     private readonly Func<long> round, frame;
@@ -59,6 +59,7 @@ internal sealed class LiveQueries : IDisposable
         kind = Api("NavQueryKind");
         var caps = Api("NavQueryProfile");
         var query = Api("NavQueryRequest");
+        groundedHull = query.GetProperty("GroundedHullId");
         CheckEnum<NavigationActorKind>("NavQueryType");
         actorType = type;
         bounds = Api("NavBounds");
@@ -124,6 +125,7 @@ internal sealed class LiveQueries : IDisposable
     {
         var k = forced ?? r.Kind;
         var value = request.Invoke([Enum.Parse(kind,k.ToString()),Profile(r.Profile),Numeric(r.Start),Numeric(r.End),r.Radius,r.MaxFaces]);
+        if (r.GroundedHullId is ushort deck) groundedHull?.SetValue(value,deck);
         if (!r.ExcludedPassages.IsDefaultOrEmpty) exclusion!.SetValue(value,r.ExcludedPassages);
         if (k == NavigationQueryKind.FindPath && r.AllowedDestruction != 0)
             destruction!.SetValue(value,Enum.ToObject(destruction.PropertyType,(byte)r.AllowedDestruction));

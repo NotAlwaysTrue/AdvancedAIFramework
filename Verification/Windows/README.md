@@ -14,10 +14,13 @@ foreach ($name in 'Probe','Diagnostics','Solo','Network') {
 dotnet build "$trial/Network" -m:1 -c Release -p:BuildTarget=Server
 if ($LASTEXITCODE) { throw 'Network server' }
 & "$trial/Compat.ps1" -Mode nav
+& "$trial/Compat.ps1" -Mode controllerreset -Pfo
 foreach ($mode in 'nav','staticnav','repair','cut','yield','fault','pending','slices','reservation','cutreset','timeout','transfer','revoke') { & "$trial/Compat.ps1" -Mode $mode -Pfo }
 & "$trial/Solo.ps1"
 & "$trial/Network.ps1"
 ~~~
+
+The `controllerreset` trial calls HumanAIController.Reset on a moving bot after the first validated route. It requires a new request and arrival at the original goal without a navigation failure.
 
 ## Custom data and action trials
 

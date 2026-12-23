@@ -221,6 +221,23 @@ public sealed partial class CharacterAgent
         AgentRuntime.Registry.Log?.Invoke($"#{context.Id} {error.Message}");
     }
 
+    // A player can take and return control between two simulation samples.
+    // Stop the prepared write immediately and retire this generation's route
+    // on the next authorized step, outside the game's controller reset.
+    private long resetGeneration;
+
+    [HarmonyPatch(typeof(HumanAIController), nameof(HumanAIController.Reset))]
+    private static class ControllerResetPatch
+    {
+        static void Postfix(HumanAIController __instance)
+        {
+            if (!Active.TryGetValue(__instance,out var agent) || !agent.actor.IsOnPlayerTeam ||
+                agent.generation == 0 || agent.task.Motion != Motion.Navigate) return;
+            agent.ready = false;
+            agent.resetGeneration = agent.generation;
+        }
+    }
+
     [HarmonyPatch(typeof(Character), nameof(Character.Control), typeof(float), typeof(Camera))]
     private static class InputPatch
     {

@@ -1,3 +1,4 @@
+using Barotrauma;
 using Barotrauma.Items.Components;
 
 namespace AdvancedAIFramework.Navigation;
@@ -25,6 +26,16 @@ public sealed partial class CharacterAgent
         return input with { Start = route[i].Point.World };
     }
 
+    private ushort? GroundedHull()
+    {
+        if (usingDock || awaitingSupport || actor.IsClimbing || actor.CurrentHull is not { Removed: false } hull ||
+            actor.AnimController is not HumanoidAnimController { OnGround: true, InWater: false, Stairs: null } anim ||
+            anim.floorFixture?.Body.UserData is not Structure { StairDirection: Direction.None } floor ||
+            floor.Submarine != actor.Submarine || Math.Abs(anim.Collider.LinearVelocity.Y) >= anim.ImpactTolerance / 3)
+            return null;
+        return hull.ID;
+    }
+
     private bool CheckRoute()
     {
         var service = NavigationServices.Current;
@@ -32,7 +43,8 @@ public sealed partial class CharacterAgent
         { Replan("Validation service lost"); return false; }
         var input = new NavigationRequest(profile,actor.WorldPosition,destination.World,denied)
         {
-            KeepRoute = true, AllowedDestruction = AllowedDestruction, RequestId = Progress.Request
+            KeepRoute = true, AllowedDestruction = AllowedDestruction, RequestId = Progress.Request,
+            GroundedHullId = GroundedHull()
         };
         if (query != null)
         {
