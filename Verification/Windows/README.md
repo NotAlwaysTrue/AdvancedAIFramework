@@ -252,9 +252,12 @@ Use the standard build for these additional modes before compiling the qualifica
 
 ### Input conflicts and ladder fire
 
-Stage the sibling Templates checkout as described above. The ladder probe compiles the example NavigatePolicy and ControlPolicy directly. From the AAF repository, run each command separately with the other isolated processes stopped.
+Stage the sibling Templates checkout as described above. The ladder probe uses the isolated LadderPolicy in Verification/PolicyProbe through CharacterPolicies for both single and team decisions. From the AAF repository, run each command separately with the other isolated processes stopped.
 
 ~~~powershell
+& "$trial/Compat.ps1" -Mode laddergroup -Pfo
+& "$trial/Compat.ps1" -Mode laddergroup
+& "$trial/Network.ps1" -Mode ladderpair -Clients 2
 & "$trial/Compat.ps1" -Mode ladderbatch -Pfo
 & "$trial/Compat.ps1" -Mode ladderbatch
 & "$trial/Network.ps1" -Mode ladder
@@ -263,6 +266,8 @@ Stage the sibling Templates checkout as described above. The ladder probe compil
 ~~~
 
 The T1 fixture requests directed fire with a single projectile on a dry climb. Cases 0–9 ascend and 16–25 descend. Each must aim while stationary, execute once on the ladder, spend the round, confirm LastProjectile, resume and arrive. Cases 10–15 disable the feature, equip a charging weapon, expire the request, insert another climber into the corridor, drop the gun or inject external Use. Each must reach the goal without firing. Check the archived trace for the input decision and the component event. A passing batch ends with DONE ladderbatch. The smaller ladder mode runs one upward shot.
+
+Require nine passing laddergroup results and DONE laddergroup. Solo, Team10, Team4, Pair and Refresh must each fire once and arrive. Team cases must span at least two distinct committed plans during the pause. Pair also runs a second member's 12-tick operation through at least two of those plans, with one effect and disposal. Refresh changes the Engage sequence while keeping the direction. Redirect and Cancel must stop without firing. Expire repeatedly refreshes Engage under a 0.3 second lease and must still respect the first cutoff. ExpireOnce repeats an expired one-shot under the same short lease. It must reach the goal without firing or replay rejection. The other group cases use a three-second lease. The network ladderpair case runs Pair alone.
 
 Network mode checks the authoritative server result and matching ammunition change on each connected observer. The two-client test requires a second game copy, sufficient disk space and two clients accepted by game authentication. A failed join leaves that test unverified.
 

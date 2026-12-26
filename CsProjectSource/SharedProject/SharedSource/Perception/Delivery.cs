@@ -233,7 +233,9 @@ internal sealed record Delivery(ObservationFrame Frame, Inbox Inbox, long Throug
         var fire = action.Fire;
         if (fire.Attack == Attack.None) return result;
         if (fire.Attack == Attack.Vanilla) return result with { Source=CombatSource.Vanilla };
-        if (s.PendingRequest is { } current && current.Sequence==fire.Sequence) until=current.ExpiresAt;
+        // A repeated terminal request is an acknowledgement. Giving it a new
+        // expiry changes its identity and rejects the accompanying movement.
+        if (s.LastRequest.Sequence==fire.Sequence) until=s.LastRequest.ExpiresAt;
         var kind = fire.Attack == Attack.Once ? CombatAction.EngageOnce : CombatAction.Engage;
         CombatRequest request;
         switch (fire.Attack)

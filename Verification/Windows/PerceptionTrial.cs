@@ -44,13 +44,15 @@ internal sealed class PerceptionTrial
     private float startX;
     private PerceptionBoundary boundary;
 
-    private sealed class HostAction : ICustomActionProvider, ICustomActionExecution
+    internal sealed class HostAction : ICustomActionProvider, ICustomActionExecution
     {
         public int Effects, Disposals, Ticks;
+        public readonly HashSet<long> Plans = [];
         public bool Validate(in CustomActionRequest request) => request.Payload=="sample" && request.ItemId==null && request.Target==null;
         public ICustomActionExecution Create(in CustomActionRequest request) => this;
         public CustomActionResult Tick(in CustomActionContext context)
         {
+            if (context.Plan is long plan) Plans.Add(plan);
             if (++Ticks<12) return new(CustomActionProgress.Running);
             Effects++;
             return new(CustomActionProgress.Succeeded,123,"private details");
@@ -209,7 +211,7 @@ internal sealed class PerceptionTrial
         public bool TryRead(in DeviceContext c,out string value) { value="fixture"; return true; }
     }
 
-    private sealed class Orders : ITeamOrders, IGroupAgent<Orders,ControlSnapshot,ControlIntent>
+    internal sealed class Orders : ITeamOrders, IGroupAgent<Orders,ControlSnapshot,ControlIntent>
     {
         public System.Collections.Immutable.ImmutableArray<TeamTask> Tasks => [];
         public long Lease(string name) => 1;

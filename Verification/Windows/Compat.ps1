@@ -1,4 +1,4 @@
-param([ValidateSet('perceptionexamples','perceptionworld','perceptiondock','perceptioncost','perception','controllerreset','custom','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy,[ValidateSet('quick','long','dense','team','barrage','panels','giant','combined','surge')][string]$Cost='quick',
+param([ValidateSet('perceptionexamples','perceptionworld','perceptiondock','perceptioncost','perception','controllerreset','custom','laddergroup','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy,[ValidateSet('quick','long','dense','team','barrage','panels','giant','combined','surge')][string]$Cost='quick',
  [ValidateRange(60,18000)][int]$CostSteps=1200,[ValidateRange(60,3600)][int]$CostWarmup=300,
  [ValidateRange(1,5)][int]$CostRepeats=3,[switch]$CostProfile,[switch]$CostTrace,[switch]$CostItems,
  [ValidateSet('On','Native','Fixed')][string]$CostCompare,[switch]$CostScheduling,[switch]$CostWait,[switch]$CostPair,[ValidateRange(0,2)][int]$CostPriorityMatrix=0,[ValidateRange(1,32)][int]$CostPolicies=1,[ValidateRange(0,32)][int]$CostConcurrency=0,
@@ -110,7 +110,7 @@ if ($Mode -eq 'perceptionworld') {
  python "$PSScriptRoot/PerceptionFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
  if ($LASTEXITCODE) { throw 'Unable to stage window' }
 }
-if ($Mode -in 'fire','ladder','ladderbatch') {
+if ($Mode -in 'fire','ladder','laddergroup','ladderbatch') {
  python "$PSScriptRoot/FireFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
  if ($LASTEXITCODE) { throw 'Unable to stage fire lanes' }
 }

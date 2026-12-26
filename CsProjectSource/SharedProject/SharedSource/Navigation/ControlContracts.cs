@@ -137,7 +137,7 @@ public readonly record struct ControlSnapshot(Snapshot Movement, long Epoch, Con
     ControlResult LastControl)
 {
     internal AdvancedAIFramework.Perception.Delivery? Delivery { get; init; }
-    internal CombatRequest? PendingRequest { get; init; }
+    internal (long Sequence, double ExpiresAt) LastRequest { get; init; }
     internal CustomActionRequest? PendingOperation { get; init; }
     private readonly ImmutableArray<CustomActionRef> customActions;
     public ImmutableArray<CustomActionRef> CustomActions

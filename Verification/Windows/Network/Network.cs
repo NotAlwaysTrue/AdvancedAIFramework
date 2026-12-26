@@ -150,7 +150,7 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                     foreach(var c in Character.CharacterList.Where(c=>mode!="regression" || c.IsOnPlayerTeam))
                     {
                         Log($"ACTOR id={c.ID} position={c.Position} hp={c.Vitality} move={c.AnimController.TargetMovement} selected={c.SelectedItem?.ID} climb={c.IsClimbing}");
-                        if (mode is "fire" or "ladder")
+                        if (mode is "fire" or "ladder" or "ladderpair")
                             foreach (var item in c.HeldItems)
                                 if (item.GetComponent<Barotrauma.Items.Components.RangedWeapon>() is { } gun)
                                     Log($"AMMO actor={c.ID} weapon={item.ID} rounds={item.OwnInventory?.AllItems.Count()} charge={gun.MaxChargeTime}");
@@ -183,14 +183,14 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                 origin=Hull.HullList.First(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")).WorldPosition-new Vector2(0,128);
                 if(mode!="regression")
                 {
-                    if(mode is "ladder" or "fire" or "handoff" or "station" or "suite")
+                    if(mode is "ladder" or "ladderpair" or "fire" or "handoff" or "station" or "suite")
                     {
                         // The observer can spawn between the shooter and the second target.
                         int index = 0;
                         foreach (var client in GameMain.Server.ConnectedClients)
                         {
                             var observer = client.Character;
-                            observer.TeleportTo(origin+(mode == "ladder" ? new Vector2(-2176+index++*70,622) : new Vector2(-400,110)));
+                            observer.TeleportTo(origin+(mode is "ladder" or "ladderpair" ? new Vector2(-2176+index++*70,622) : new Vector2(-400,110)));
                             Log($"OBSERVER id={observer.ID} pos={observer.WorldPosition-origin}");
                         }
                     }

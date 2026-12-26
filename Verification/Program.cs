@@ -703,6 +703,44 @@ static partial class Program
         Check(!CharacterAgent.CombatWindow(stop with { Motion = Motion.Swim }, NavigationState.Following, false), "swim");
     }
 
+    static void LadderRenewal()
+    {
+        var original = CombatRequest.FireDirection(1,CombatAction.EngageOnce,Vector2.UnitX,90,3);
+        var ledger = new CombatLedger();
+        ledger.Submit(original,2,0);
+        double cutoff = ledger.Deadline;
+        var grant = new CharacterAgent.PauseGrant(original,7,2,cutoff);
+        ledger.Submit(original,4,1);
+        Check(ledger.Deadline == cutoff &&
+            grant.Allows(ledger.Last,7,2,1),
+            "renewed one-shot keeps its aiming window and original cutoff");
+        Check(ledger.Begin(12,1), "renewed one-shot can fire");
+        ledger.Submit(original,4,1.1);
+        Check(!ledger.Begin(13,1.1), "renewal cannot grant a second trigger attempt");
+        Check(!grant.Allows(original with { Sequence=2 },7,2,1),
+            "a new one-shot cannot inherit the pause");
+
+        var engage = original with { Action=CombatAction.Engage };
+        var refresh = engage with { Sequence=2, ExpiresAt=6 };
+        bool Continues(CombatRequest next,long generation=7,long epoch=2,double now=1) =>
+            (grant with { Order=engage }).Allows(next,generation,epoch,now);
+        Check(Continues(refresh), "continuous fire can refresh during a pause");
+        Check(!Continues(refresh with { AimVector=Vector2.UnitY }), "cannot redirect a paused attack");
+        Check(!Continues(refresh,generation:8), "new navigation generation cancels pause");
+        Check(!Continues(refresh,epoch:3), "new control epoch cancels pause");
+        Check(!Continues(refresh,now:cutoff) && !Continues(refresh,now:cutoff+.1),
+            "fresh attack deadline cannot revive an expired pause");
+
+        var target = new CharacterRef(new(1,1,1),4,8);
+        var attack = new CombatRequest(1,CombatAction.Engage,target,3)
+            { Authorization=new AdvancedAIFramework.Contracts.ContactKey(Guid.NewGuid()) };
+        var tracked = attack with { Sequence=2 };
+        bool Tracks(CombatRequest next) => (grant with { Order=attack }).Allows(next,7,2,1);
+        Check(Tracks(tracked) && !Tracks(tracked with { Target=target with { Revision=9 } }),
+            "a reused entity ID cannot inherit a pause");
+        Check(!Tracks(tracked with { Authorization=null }), "lost contact grant cancels pause");
+    }
+
     static void InputResources()
     {
         for (int bit=0; bit<14; bit++)
@@ -809,6 +847,7 @@ static partial class Program
         if (args is ["--pfo",var path]) PfoBridge(path);
         CheckPerception();
         CustomExtensions();
+        LadderRenewal();
         InputResources();
         MeleeSelection();
         AimAlignment();

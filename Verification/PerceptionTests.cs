@@ -166,6 +166,21 @@ static partial class Program
         var grant=new Grant(key,new(scope,42,1),SensorKind.Thermal);
         var action=new ActionIntent(Movement.Stop,Fire:new(Attack.Once,1,key,true));
         Check(s.Delivery.Translate(s,action).Request==null,"foreign or expired key");
+        foreach (var kind in new[] { Attack.Once, Attack.Engage, Attack.Reload, Attack.Resupply })
+        {
+            var intent = new ActionIntent(Movement.Navigate,Fire:new(kind,1,Direction:Vector2.UnitX,Distance:90));
+            var original = s.Delivery.Translate(s,intent).Request!.Value;
+            var ledger = new CombatLedger();
+            ledger.Submit(original,1,.5);
+            ledger.End();
+            var terminalFrame = s with { SimulationTime=4, LastRequest=(ledger.Last.Sequence,ledger.Last.ExpiresAt) };
+            var repeated = s.Delivery.Translate(terminalFrame,intent).Request!.Value;
+            Check(ledger.Accepts(repeated) && repeated==original, "terminal acknowledgement "+kind);
+            ledger.Submit(repeated,6,4);
+            Check(!ledger.Active && !ledger.Begin(42,4), "terminal request cannot restart "+kind);
+            var next = s.Delivery.Translate(terminalFrame,intent with { Fire=intent.Fire with { Sequence=2 } }).Request!.Value;
+            Check(next.ExpiresAt==6.5 && ledger.Accepts(next), "fresh request expiry "+kind);
+        }
         var authorized=s.Delivery with { Grants=[grant] };
         Check(authorized.Translate(s,action).Request is { Authorization:var auth,AllowedSensors:SensorKind.Thermal }
             && auth==key,"thermal grant");

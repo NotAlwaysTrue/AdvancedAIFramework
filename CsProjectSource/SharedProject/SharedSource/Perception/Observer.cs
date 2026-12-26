@@ -250,7 +250,7 @@ public sealed partial class CharacterAgent
             snapshot = new(movementState,epoch,owner,context.SimulationTime,default,[],default,default)
             {
                 Returned=returned,CustomActions=customGrants,Delivery=new(frame,inbox,through,grants?.DrainToImmutable() ?? [],batch),
-                PendingRequest=ledger.Active ? ledger.Last : null,PendingOperation=executing?.Request
+                LastRequest=(ledger.Last.Sequence,ledger.Last.ExpiresAt),PendingOperation=executing?.Request
             };
             return true;
         }

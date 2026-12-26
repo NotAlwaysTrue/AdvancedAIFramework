@@ -29,6 +29,12 @@ Set `EnablePolicyCombat` and `EnableLadderFire` on a CharacterAgent. For a direc
 
 The actor must already hold one loaded, non-charging firearm. A clear visual or directed shot can brake once per traversal of a dry ladder, away from exits and platforms. Two stable physical samples and an aiming step precede a trigger attempt. Stabilization is limited to 0.45 simulation seconds and the stop to 0.9 seconds. Loss of a valid request, ladder, clearance, exclusive passage or route ends the stop. The navigator keeps its route. A stopped step never extends a combat deadline.
 
+A new team plan may continue a pause while the same actor retains control on the same route and ladder. Repeat the same Once request with its original sequence. Engage may refresh its sequence for the same attack. Changing aim, target or contact authorization ends the pause. Each simulation step still needs a valid current plan. The initial deadline, elapsed stop time and one-stop limit survive plan changes.
+
+For Once, Engage, Reload and Resupply, repeating the latest unchanged request after completion or expiry keeps the original request identity. The action stays terminal and the accompanying movement can continue. Use a higher sequence to issue a new action. Reusing the old sequence with changed parameters still fails validation.
+
+Set ActionLifetime long enough for braking and aiming. At 10 Hz the default three decision periods give 0.3 simulation seconds. A climb that needs 0.45 seconds to settle can legitimately time out under that limit. The laddergroup trial uses three seconds for successful cases, subject to the separate request deadline and the 0.9 second stop limit.
+
 ## Character control
 
 Use CharacterPolicies.TryBind and report explicitly supplied orders. The runtime checks its internal control epoch and the current binding before executing each action. Use Ownership.Keep, Return, ReturnOnArrival and Retake. A returned member waits for retake. Stop renewing actions to let their authorization expire.

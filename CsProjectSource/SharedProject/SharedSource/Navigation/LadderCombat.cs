@@ -19,8 +19,7 @@ public sealed partial class CharacterAgent
     private LadderFirePhase ladderPhase;
     private bool ladderReady;
     private long pauseStep, pauseRevision;
-    private long? pausePlan;
-    private CombatRequest pauseOrder;
+    private PauseGrant pauseGrant;
     private double pauseStart;
     private float previousY;
     private int stable;
@@ -75,6 +74,14 @@ public sealed partial class CharacterAgent
     internal static bool SameAttack(CombatRequest a, CombatRequest b) =>
         a == b || a.Action == CombatAction.Engage && a with { Sequence = b.Sequence, ExpiresAt = b.ExpiresAt } == b;
 
+    // CanWrite and InputKey validate the current plan on every step. A new plan
+    // may continue the same stop, but cannot renew its initial firing deadline.
+    internal readonly record struct PauseGrant(CombatRequest Order, long Generation, long Epoch, double Deadline)
+    {
+        internal bool Allows(CombatRequest request, long generation, long epoch, double now) =>
+            Generation == generation && Epoch == epoch && now < Deadline && SameAttack(Order,request);
+    }
+
     private InputBlock LadderPermission()
     {
         int i = Progress.Node;
@@ -93,7 +100,7 @@ public sealed partial class CharacterAgent
         if (pausedLadder != null)
         {
             if (ladder != pausedLadder || pauseRevision != routeRevision || pauseStep+1 != context.SimulationStep ||
-                pausePlan != context.ActivePlanId || !SameAttack(pauseOrder,ledger.Last) ||
+                !pauseGrant.Allows(ledger.Last,generation,epoch,context.SimulationTime) ||
                 context.SimulationTime-pauseStart >= .9 || ladderPhase == LadderFirePhase.Firing ||
                 stable < 2 && context.SimulationTime-pauseStart >= .45) return InputBlock.Budget;
         }
@@ -202,8 +209,7 @@ public sealed partial class CharacterAgent
             visit.Ladder = selected;
             pauseStart = context.SimulationTime;
             pauseRevision = routeRevision;
-            pausePlan = context.ActivePlanId;
-            pauseOrder = ledger.Last;
+            pauseGrant = new(ledger.Last,generation,epoch,ledger.Deadline);
         }
         pauseStep = context.SimulationStep;
         previousY = actor.Position.Y;
@@ -220,8 +226,7 @@ public sealed partial class CharacterAgent
             inputBlock == InputBlock.Budget && actor.IsClimbing ? LadderFirePhase.Cooldown : LadderFirePhase.None;
         pausedLadder = null;
         pausedGun = null;
-        pauseOrder = default;
-        pausePlan = null;
+        pauseGrant = default;
         stable = 0;
         ladderReady = pauseRequested = false;
     }

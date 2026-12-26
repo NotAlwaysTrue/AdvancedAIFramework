@@ -1,4 +1,4 @@
-param([ValidateSet('perception','custom','ladder','fire','station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1,2)][int]$Clients=1,[ValidateRange(1024,65534)][int]$Port=38258)
+param([ValidateSet('perception','custom','ladder','ladderpair','fire','station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1,2)][int]$Clients=1,[ValidateRange(1024,65534)][int]$Port=38258)
 if ((Split-Path $PSScriptRoot -Leaf) -ne 'JointTrial' -or
     (Split-Path (Split-Path $PSScriptRoot -Parent) -Leaf) -ne '.local') {
     throw 'Run the staged copy in .local/JointTrial. See Verification/Windows/README.md.'
@@ -30,7 +30,7 @@ foreach($name in $names){
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"
 Copy-Item "$root/../AAF-PFO-NavLab/*" "$mods/AAF-PFO-NavLab" -Force
-if ($Mode -in 'fire','ladder') {
+if ($Mode -in 'fire','ladder','ladderpair') {
  python "$PSScriptRoot/FireFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
  if ($LASTEXITCODE) { throw 'Unable to stage fire lanes' }
 }
@@ -64,7 +64,7 @@ foreach($name in ($names+@('JointNet'))){
 
 $approval.Save("$game/Data/approvedassemblies.xml")
 if ($Clients -eq 2) {
- if ($Mode -notin 'ladder','custom','perception') {throw 'Two observers require the ladder, perception or custom trial'}
+ if ($Mode -notin 'ladder','ladderpair','custom','perception') {throw 'Two observers require the ladder, perception or custom trial'}
  $second=Join-Path $PSScriptRoot 'Observer'
  if (!(Test-Path $second)) {
     Copy-Item -LiteralPath $game -Destination $second -Recurse
@@ -158,7 +158,7 @@ if ($Mode -eq 'custom') {
   }
  }
 }
-if ($Mode -eq 'ladder') {
+if ($Mode -in 'ladder','ladderpair') {
  $result = Get-Content "$PSScriptRoot/$tag-Server.log" -Raw
  if ($result -notmatch '(?m)^\d\d:\d\d:\d\d\.\d+ DONE ladder .*pass=True .*projectile=True .*uses=1 attempts=1 spent=True state=Holding') {
   throw "Unconfirmed shot or incomplete navigation in $tag"

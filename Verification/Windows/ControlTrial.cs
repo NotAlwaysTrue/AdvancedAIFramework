@@ -30,7 +30,7 @@ internal sealed class TrialSequence(string mode, Action<string> log)
     int nativeTicks, settling;
     static readonly string[] navigation = ["pure","control","preset","yield","yieldlock","parallel"];
     static readonly string[] boundaries = ["expire","cancel","identity","stun","rebind"];
-    internal static bool Handles(string name) => name is "safety" or "perceptionexamples" or "perceptionworld" or "perceptiondock" or "perceptioncost" or "perception" or "custom" or "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
+    internal static bool Handles(string name) => name is "safety" or "perceptionexamples" or "perceptionworld" or "perceptiondock" or "perceptioncost" or "perception" or "custom" or "ladder" or "ladderpair" or "laddergroup" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
         navigation.Contains(name) || boundaries.Contains(name);
 
     public void Start(AICharacter[] actors, Vector2 origin)
@@ -43,13 +43,14 @@ internal sealed class TrialSequence(string mode, Action<string> log)
         if (mode=="safety") { safety=new(actors,origin,log); return; }
         if (mode=="perception") { perception=new(actors,origin,log); return; }
         if (mode=="custom") { custom=new(actors,origin,log); return; }
-        if (mode=="ladderbatch")
+        if (mode is "ladderbatch" or "laddergroup")
         {
             crew = actors;
             offset = origin;
             ladder = new(crew,offset,log,0);
             return;
         }
+        if (mode=="ladderpair"){ladder=new(actors,origin,log,test:PolicyProbe.LadderCase.Pair);return;}
         if (mode=="ladder"){ladder=new(actors,origin,log);return;}
         if (mode=="fire"){fire=new(actors,origin + new Vector2(0,366),log);return;}
         if (mode=="station"){station=new(actors,origin,log);return;}
@@ -158,14 +159,14 @@ internal sealed class TrialSequence(string mode, Action<string> log)
         if (ladder != null)
         {
             if (!ladder.Tick()) return false;
-            if (mode != "ladderbatch") return true;
+            if (mode is not ("ladderbatch" or "laddergroup")) return true;
             ladderFailure |= !ladder.Passed;
-            if (++ladderIndex == 26)
+            if (++ladderIndex == (mode=="laddergroup" ? Enum.GetValues<PolicyProbe.LadderCase>().Length : 26))
             {
-                log(ladderFailure ? "ERROR ladderbatch" : "DONE ladderbatch");
+                log((ladderFailure ? "ERROR " : "DONE ") + mode);
                 return true;
             }
-            ladder = new(crew,offset,log,ladderIndex);
+            ladder = mode=="laddergroup" ? new(crew,offset,log,0,(PolicyProbe.LadderCase)ladderIndex) : new(crew,offset,log,ladderIndex);
             return false;
         }
         if (fire != null) return fire.Tick();
