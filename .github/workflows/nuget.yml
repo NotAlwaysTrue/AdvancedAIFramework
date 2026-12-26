@@ -16,6 +16,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
+      contract: ${{ steps.pack.outputs.contract }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +39,8 @@ jobs:
           }
           "Source $env:GITHUB_REF @ $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
           $package = ./NuGet/Pack.ps1 -ExpectedVersion $env:PUBLISH_VERSION
+          $contract = Get-Item bin/Packages/AdvancedAIFramework.Contracts.*.nupkg
+          "contract=$((Get-FileHash $contract).Hash)" >> $env:GITHUB_OUTPUT
           $filename = Split-Path $package.Path -Leaf
           "filename=$filename" >> $env:GITHUB_OUTPUT
           "sha256=$($package.Hash)" >> $env:GITHUB_OUTPUT
@@ -45,7 +48,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-package
-          path: bin/Packages/${{ steps.pack.outputs.filename }}
+          path: bin/Packages/*.nupkg
           if-no-files-found: error
 
   publish:
@@ -64,12 +67,16 @@ jobs:
         shell: pwsh
         env:
           SHA256: ${{ needs.pack.outputs.sha256 }}
+          CONTRACT_HASH: ${{ needs.pack.outputs.contract }}
           PUBLISH_VERSION: ${{ inputs.publish_version }}
         run: |
           $path = "package/AdvancedAIFramework.ReferenceAssemblies.$env:PUBLISH_VERSION.nupkg"
           if ((Get-FileHash -LiteralPath $path).Hash -ne $env:SHA256) {
             throw 'Package checksum mismatch.'
           }
+          $contract = "package/AdvancedAIFramework.Contracts.$env:PUBLISH_VERSION.nupkg"
+          if ((Get-FileHash $contract).Hash -ne $env:CONTRACT_HASH) { throw 'Contract checksum mismatch.' }
+          "CONTRACT_PATH=$contract" >> $env:GITHUB_ENV
           "PACKAGE_PATH=$path" >> $env:GITHUB_ENV
       - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         id: login
@@ -79,4 +86,7 @@ jobs:
         shell: pwsh
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        run: dotnet nuget push $env:PACKAGE_PATH --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json
+        run: |
+          dotnet nuget push $env:CONTRACT_PATH --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE) { throw 'Contract publish failed.' }
+          dotnet nuget push $env:PACKAGE_PATH --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json

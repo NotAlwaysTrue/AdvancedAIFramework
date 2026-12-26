@@ -1,6 +1,6 @@
 # Navigation compatibility in the CharacterAgent preview
 
-Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.1.0-preview and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [control contract](NAVIGATION.md#character-control). Rebuild consumers against the matching 2.1.0-preview runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 3.0.0-preview.1 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [isolated contracts and immutable observations](PERCEPTION.md). Rebuild consumers against the matching 3.0.0-preview.1 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
 | Available provider | Selection | Supported work |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Recompile mods with AdvancedAIFramework.ReferenceAssemblies 2.1.0-preview and th
 
 Use matching builds of PFO and its Core assembly. The bridge requires segment constraints V1. Rebuild policy mods and templates together. Mixed versions are unsupported.
 
-The updated PFO 2.1.1 and AAF 2.1.0-preview sources add an optional `GroundedHullId` to validation and repair requests. Use matching local builds for this feature. The bridge detects the property at runtime. Earlier API 2 builds with segment constraints V1 still load but lack the additional deck checks. Use a fresh NuGet package directory for rebuilt packages with the same version.
+The updated PFO 2.1.1 and AAF 3.0.0-preview.1 sources add an optional `GroundedHullId` to validation and repair requests. Use matching local builds for this feature. The bridge detects the property at runtime. Earlier API 2 builds with segment constraints V1 still load but lack the additional deck checks. Use a fresh NuGet package directory for rebuilt packages with the same version.
 
 CharacterAgent supplies the hull only on stable dry floor contact outside a docking transfer. PFO can reject a route after a deck change or an overshot stair landing. AAF repairs from the current position. A player-team controller reset cancels the prepared navigation input and causes a fresh route request on the next authorized navigation step. Point goals require entry into the destination hull. The PFO query checks airlock clearance, while AAF handles door interaction and steering.
 

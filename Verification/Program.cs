@@ -210,6 +210,119 @@ static partial class Program
         Console.WriteLine("PASS E F G H I contact and authority, 64 ticks, identity, adjacent wait and hidden sightings");
     }
 
+    sealed class InferenceTestRequest(object key,Func<CancellationToken,Task> run,int timeoutMs=10000)
+        : AdvancedAIFramework.Scheduling.Request(key,1,100,TimeSpan.FromMilliseconds(timeoutMs))
+    {
+        internal override bool Batchable => false;
+        internal override Task Infer(AdvancedAIFramework.Scheduling.Request[] group,CancellationToken token) => run(token);
+    }
+
+    static void InferencePriority()
+    {
+        var registry=new AgentRegistry();
+        var queue=registry.Queue;
+        var original=Thread.CurrentThread.Priority;
+        int main=Environment.CurrentManagedThreadId;
+        foreach (bool lower in new[]{false,true})
+        foreach (int ahead in new[]{0,1})
+        {
+            registry.Configure(new RuntimeOptions
+                { MaxConcurrency=1, InferencePrefetch=ahead, LowerInferencePriority=lower });
+            var expected=lower && OperatingSystem.IsWindows() ? ThreadPriority.BelowNormal : ThreadPriority.Normal;
+            ThreadPriority? entry=null,after=null,failed=null;
+            int worker=0;
+            var pending=new InferenceTestRequest(new object(),async token=>
+            {
+                worker=Environment.CurrentManagedThreadId;
+                entry=Thread.CurrentThread.Priority;
+                // Always suspend. An already-completed task would still be
+                // running inside the synchronous priority scope.
+                await Task.Yield();
+                after=Thread.CurrentThread.Priority;
+            });
+            var error=new InferenceTestRequest(new object(),token=>
+            {
+                failed=Thread.CurrentThread.Priority;
+                throw new InvalidOperationException("priority test");
+            });
+            queue.Offer(pending);
+            queue.Offer(error);
+            queue.Dispatch();
+            Check(pending.Work!.Completion.Wait(3000) && worker!=main && entry==expected &&
+                Thread.CurrentThread.Priority==original,"worker-only priority at policy entry");
+            Check(after==ThreadPriority.Normal,
+                "worker priority does not follow an asynchronous continuation");
+            queue.Dispatch();
+            Check(error.Work!.Completion.Wait(3000) && failed==expected &&
+                error.Work.Error is InvalidOperationException,"priority and failure delivery");
+            queue.Prune();
+            Check(queue.Running==0 && Thread.CurrentThread.Priority==original,"priority test drained");
+        }
+    }
+
+    static void InferenceHandoff()
+    {
+        var registry=new AgentRegistry();
+        var queue=registry.Queue;
+        var settings=new RuntimeOptions { MaxConcurrency=1, InferencePrefetch=2 };
+        try { registry.Configure(settings with { InferencePrefetch=-1 }); Check(false,"negative prefetch"); }
+        catch (ArgumentOutOfRangeException) { Check(true,"invalid prefetch rejected"); }
+        registry.Configure(settings);
+        var key=new object();
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int main=Environment.CurrentManagedThreadId, entered=0, ran=0;
+        var first=new InferenceTestRequest(key,_=>{ started.SetResult(); return release.Task; });
+        var cancelled=new InferenceTestRequest(new object(),_=>{ Interlocked.Increment(ref entered); return Task.CompletedTask; });
+        var next=new InferenceTestRequest(new object(),_=>
+        {
+            ran=Environment.CurrentManagedThreadId;
+            throw new InvalidOperationException("test failure");
+        });
+        var same=new InferenceTestRequest(key,_=>Task.CompletedTask);
+        foreach (var r in new[] { first,same,cancelled,next }) Check(queue.Offer(r),"admit test policy");
+        queue.Dispatch();
+        Check(started.Task.Wait(3000) && queue.Running==3 && queue.Waiting==1 && same.Work==null,
+            "prefetch respects identity and does not block dispatch");
+        first.Cancel();
+        cancelled.Cancel();
+        Check(cancelled.Work!.Completion.Wait(3000) && entered==0 && ran==0,
+            "queued cancellation does not run, ignoring cancellation retains permit");
+        release.SetResult();
+        Check(next.Work!.Completion.Wait(3000) && ran!=0 && ran!=main && next.Work.Error is InvalidOperationException,
+            "permit handoff without a simulation tick, exception recorded");
+        Check(first.Work!.Completion.Wait(3000),"worker exits after release");
+        queue.Dispatch();
+        Check(same.Work!=null && same.Work.Completion.Wait(3000),"identity and permit released on failure");
+        queue.Prune();
+        Check(queue.Running==0 && queue.Waiting==0,"all prefetched work drained");
+        var blocker=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy=new InferenceTestRequest(new object(),_=>blocker.Task);
+        var expired=new InferenceTestRequest(new object(),_=>
+        {
+            Interlocked.Increment(ref entered);
+            return Task.CompletedTask;
+        },80);
+        queue.Offer(busy);
+        queue.Offer(expired);
+        queue.Dispatch();
+        Check(expired.Work!.Completion.Wait(3000) && expired.Work.TimedOut && entered==0,
+            "inference timeout includes permit wait without entering policy");
+        blocker.SetResult();
+        Check(busy.Work!.Completion.Wait(3000),"permit holder finishes after waiter timeout");
+        registry.Configure(new RuntimeOptions { MaxConcurrency=1 });
+        var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a=new InferenceTestRequest(new object(),_=>held.Task);
+        var b=new InferenceTestRequest(new object(),_=>Task.CompletedTask);
+        queue.Offer(a);
+        queue.Offer(b);
+        queue.Dispatch();
+        held.SetResult();
+        Check(a.Work!.Completion.Wait(3000) && b.Work==null,"default admission remains tick based");
+        queue.Dispatch();
+        Check(b.Work!.Completion.Wait(3000),"next tick dispatches deferred work");
+    }
+
     static void Queues()
     {
         var q = new PassageCoordinator();
@@ -378,6 +491,42 @@ static partial class Program
             }
         }
         Check(shared.Pairs==(batched?12:0), "batch membership");
+        registry.End(AgentStopReason.RoundEnded);
+    }
+
+    static void BatchReuse()
+    {
+        var registry = new AgentRegistry();
+        registry.Begin();
+        var policy = new Shared();
+        var first = new Series(1);
+        var other = new Series(2);
+        Check(registry.Bind<int,int>("Batch",new object(),first,policy,new(),out var a,out _,null),"bind member one");
+        Check(registry.Bind<int,int>("Batch",new object(),other,policy,new(),out var b,out _,null),"bind member two");
+        var field = typeof(AgentInstance).GetField("Pending",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        AdvancedAIFramework.Scheduling.Request<int,int> Pending(IAgentHandle handle)
+            => (AdvancedAIFramework.Scheduling.Request<int,int>)field.GetValue(handle)!;
+        registry.Tick(.1f);
+        var one = Pending(a!);
+        var two = Pending(b!);
+        var completed = one.Work!;
+        Check(completed==two.Work && completed.Completion.Wait(3000),"completed shared batch");
+        // The second member never consumes its result. Its cancellation must
+        // leave the successful member eligible for the next decision.
+        b!.Pause();
+        registry.Tick(.1f);
+        Check(ReferenceEquals(Pending(a!),one) && one.Sequence==2 && one.Work!=completed &&
+            !one.Cancelled && two.Cancelled && first.Last==1001 && other.Writes==0,"only successful member reused");
+        Check(one.Work!.Completion.Wait(3000),"next batch completes");
+        registry.Tick(.0001f);
+        Check(first.Last==1002 && one.Observation==0 && one.Action==0 && one.Work==null,"reused request cleared");
+        b.Resume();
+        registry.Tick(.1f);
+        Check(!ReferenceEquals(Pending(b),two) && ReferenceEquals(Pending(a!),one),"cancelled member gets fresh request");
+        Check(one.Work!.Completion.Wait(3000),"rejoined batch completes");
+        registry.Tick(.0001f);
+        Check(first.Last==1003 && other.Last==2002 && policy.Pairs==2,"fresh observations on rejoin");
         registry.End(AgentStopReason.RoundEnded);
     }
 
@@ -658,6 +807,7 @@ static partial class Program
     static void Main(string[] args)
     {
         if (args is ["--pfo",var path]) PfoBridge(path);
+        CheckPerception();
         CustomExtensions();
         InputResources();
         MeleeSelection();
@@ -667,10 +817,13 @@ static partial class Program
         Faults();
         Services();
         Queues();
+        InferenceHandoff();
+        InferencePriority();
         NearExpiry(MissingMemberPolicy.RequireAll);
         NearExpiry(MissingMemberPolicy.Independent);
         Inference(false);
         Inference(true);
+        BatchReuse();
         Groups(MissingMemberPolicy.Independent);
         Groups(MissingMemberPolicy.RequireAll);
         foreach (var policy in new[]{MissingMemberPolicy.RequireAll, MissingMemberPolicy.Independent})

@@ -76,6 +76,8 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
             if (Pending is { Cancelled: true } cancelled && cancelled.Work?.Completion.IsCompleted != false)
                 Pending = null;
             if (!Running) return;
+            if (agent is Navigation.CharacterAgent character && character.Restricted)
+                character.SamplePerception();
             if (action && Registry.Time >= Expires) Invalidate();
             if (Running && Pending is { Cancelled: false }) Poll();
             Execute(dt);
@@ -194,6 +196,10 @@ internal abstract class AgentInstance(AgentRegistry registry, object target, Age
     {
         if (!Context.InEpisode) return;
         Context.InEpisode = false;
+        // A binding can keep deciding outside an episode. Never reuse the completed
+        // episode's event cursor or authorization scope for those observations.
+        if (State != AgentState.Stopped && agent is Navigation.CharacterAgent { Restricted:true })
+            Context.EpisodeId++;
         (agent as IEpisodeAgent)?.OnEpisodeEnded();
     }
 
@@ -265,8 +271,9 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
         catch (Exception ex) { Fail(ex.Message, fatal: true); return false; }
     }
 
-    // Reuse only successful single-policy requests after their worker and delivery
-    // both return. Cancelled, queued, timed-out and shared batch requests never enter this slot.
+    // Only the agent owns this slot. Poll has observed completion of the entire
+    // batch and delivered this member successfully before clearing its payload.
+    // Never recycle a queued, cancelled, failed or timed-out request.
     private Request<T,A>? idleRequest;
     private bool enriching;
     private ObservationResult<T> result;
@@ -346,7 +353,7 @@ internal sealed class AgentInstance<T,A>(AgentRegistry registry, object target, 
         Pending = null;
         if (!enriching)
         {
-            if (Apply(new(Key, request.Action), request, request.Expires) && !request.Batchable && !request.Cancelled)
+            if (Apply(new(Key, request.Action), request, request.Expires) && !request.Cancelled)
             {
                 request.Work = null;
                 request.Observation = default!;

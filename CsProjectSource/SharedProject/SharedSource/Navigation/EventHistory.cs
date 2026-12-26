@@ -43,9 +43,9 @@ public sealed class EventHistory<T>
             if (cursor != default && (cursor.Scope != scope || cursor.Sequence > last || cursor.Sequence < 0))
                 return new([],new(scope,0),earliest,null,null,true);
             long from = cursor.Sequence+1;
-            var values = ImmutableArray.CreateBuilder<RecordedEvent<T>>();
+            var values = ImmutableArray.CreateBuilder<RecordedEvent<T>>((int)(last-Math.Max(from,earliest)+1));
             for (long i = Math.Max(from,earliest); i <= last; i++) values.Add(items[(i-1)%items.Length]);
-            return new(values.ToImmutable(),new(scope,last),earliest,from < earliest ? from : null,
+            return new(values.MoveToImmutable(),new(scope,last),earliest,from < earliest ? from : null,
                 from < earliest ? earliest-1 : null,false);
         }
     }

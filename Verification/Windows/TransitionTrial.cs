@@ -1,11 +1,14 @@
 using AdvancedAIFramework.API;
+using AdvancedAIFramework.Contracts;
+using PolicyProbe;
+using Attack = AdvancedAIFramework.Contracts.Attack;
 using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 
-internal sealed class TransitionTrial : IPolicy<ControlSnapshot, ControlIntent>
+internal sealed class TransitionTrial
 {
     readonly AICharacter actor, first;
     readonly Character second;
@@ -19,6 +22,8 @@ internal sealed class TransitionTrial : IPolicy<ControlSnapshot, ControlIntent>
     bool combat,switched,removed,climbed,seenFirst,seenSecond;
     IAgentHandle handle;
     CharacterAgent agent;
+    readonly CommandPolicy orders=new();
+    ActionIntent navigate;
 
     public TransitionTrial(AICharacter[] bots,Vector2 offset,Action<string> write)
     {
@@ -49,7 +54,10 @@ internal sealed class TransitionTrial : IPolicy<ControlSnapshot, ControlIntent>
     {
         agent=new(actor){EnableVanillaCombat=true};
         agent.SetGoal(origin+goal);
-        if(!AgentRuntime.TryBind("Transition",actor,agent,this,new(),out handle,out var error))
+        navigate=new(Movement.Navigate,new(origin.X+goal.X,origin.Y+goal.Y),Ownership.Retake,
+            Fire:combat ? new(Attack.Vanilla,0) : default);
+        orders.Send(combat ? navigate : default);
+        if(!CharacterPolicies.TryBind("Transition",actor,agent,orders,new(),out handle,out var error))
             throw new Exception("bind "+error);
         CharacterAgent.Trace=line=>{
             if(!line.Contains("writer=AAF ") && !line.Contains("writer=vanilla "))return;
@@ -67,10 +75,10 @@ internal sealed class TransitionTrial : IPolicy<ControlSnapshot, ControlIntent>
         {
             if(step==45)
             {
-                var s=agent.Observe();
-                agent.ApplyAction(new(new(s.Movement.Version,Motion.Stop,default),s.Epoch,ControlOrder.Return));
+                orders.Send(new(Movement.Stop,Ownership:Ownership.Return));
                 native=actor;
             }
+            if(selected) orders.Send(navigate);
             if(step==65)log($"NATIVE selected={selected} climb={actor.IsClimbing} returned={agent.Observe().Returned}");
             if(step<700 && !(climbed && agent.Progress.Arrived))return false;
             var ok=selected && climbed && agent.Progress.Arrived && !actor.IsClimbing && !agent.Observe().Returned;
@@ -129,12 +137,4 @@ internal sealed class TransitionTrial : IPolicy<ControlSnapshot, ControlIntent>
         return true;
     }
 
-    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s,CancellationToken token)
-    {
-        var m=s.Movement;
-        if (!combat && (!selected))
-            return ValueTask.FromResult(new ControlIntent(new(m.Version,Motion.Stop,default),s.Epoch));
-        return ValueTask.FromResult(new ControlIntent(new(m.Version,Motion.Navigate,default){Goal=new(m.Goal,m.Version)},
-            s.Epoch,s.Returned?ControlOrder.Retake:ControlOrder.Keep,combat?CombatSource.Vanilla:CombatSource.Off));
-    }
 }

@@ -33,6 +33,7 @@ public partial class Plugin : IBarotraumaPlugin
         console = PluginServiceProvider.GetService<IDebugConsole>();
         hooks = PluginServiceProvider.GetService<ISimpleHookService>();
         InitProjectSpecific();
+        CharacterAgent.PrepareDisplays();
         AgentRuntime.Registry.Authority = Authority;
         AgentRuntime.Registry.ValidTarget = obj => obj is not Entity { Removed: true };
         AgentRuntime.Registry.Log = message => console.AddWarning(message);
@@ -47,6 +48,7 @@ public partial class Plugin : IBarotraumaPlugin
             harmony.UnpatchSelf();
             console.AddWarning($"AAF character control unavailable: {error.Message}");
         }
+        if (CharacterAgent.ControlAvailable) NativePower.Install(harmony,message => console.AddWarning(message));
         hooks.RegisterHook<PluginRoundStartedDelegate>(Start);
         hooks.RegisterHook<PluginGameModeUpdateDelegate>(Update);
         hooks.RegisterHook<PluginRoundEndedDelegate>(End);
@@ -81,6 +83,7 @@ public partial class Plugin : IBarotraumaPlugin
         current = session;
         AgentRuntime.Registry.Begin();
         if (!AgentRuntime.IsRunning) return;
+        CharacterAgent.CaptureCharts();
         bool enabled = PfoEnabled;
         if (enabled && StartCompatibility()) return;
         NavigationServices.SelectionReason = enabled ? "PFO API incompatible or unavailable" : "PFO disabled or missing";
@@ -94,6 +97,7 @@ public partial class Plugin : IBarotraumaPlugin
     private void StopNavigation()
     {
         CharacterAgent.PassageReservations.Clear();
+        CharacterAgent.ClearCharts();
         StopCompatibility();
         NavigationServices.SetDefault(null, null);
         RouteInterpreters.End();
@@ -186,6 +190,7 @@ public partial class Plugin : IBarotraumaPlugin
         AgentRuntime.Registry.End(AgentStopReason.Unloaded);
         CustomDataSource.Registry.Clear();
         CustomActions.Registry.Clear();
+        DeviceReaders.Clear();
         CharacterAgent.ControlAvailable = false;
         harmony.UnpatchSelf();
         Navigation.CharacterAgent.Trace = null;

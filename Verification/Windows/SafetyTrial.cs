@@ -1,13 +1,15 @@
 using System.Reflection.Emit;
 using AdvancedAIFramework.API;
+using AdvancedAIFramework.Contracts;
+using PolicyProbe;
 using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 using Framework = AdvancedAIFramework.Plugin;
 
-// Only used by the isolated Windows qualification assemblies.
-internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
+// The isolated fixture changes lifecycle state. Only Recorder decides how to move.
+internal sealed class SafetyTrial
 {
     sealed class Unsupported(Character actor):AIController(actor)
     {
@@ -39,6 +41,16 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
     CharacterAgent agent;
     IAgentHandle handle;
     int step,prior,passed;
+    Recorder strategy;
+    long lastRound;
+    void CheckScope()
+    {
+        if (!strategy.Frames.TryPeek(out var frame) || frame.Scope.Binding!=handle.Id ||
+            frame.Scope.Round<=lastRound || frame.Delta.Events.Any(e=>e.Order!=null))
+            throw new Exception("stale or missing observation after lifecycle transition");
+        lastRound=frame.Scope.Round;
+        agent.ReportOrder(new("must not survive"));
+    }
     Func<bool> authority;
     Character previous;
     const string owner="AdvancedAIFramework.CharacterControl";
@@ -58,14 +70,15 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
     {
         actor.TeleportTo(origin+new Vector2(-260,110));
         agent=new(actor);
-        agent.SetGoal(origin+new Vector2(210,110));
-        if(!AgentRuntime.TryBind("Safety",actor,agent,this,new(),out handle,out var error))
+        var goal=origin+new Vector2(210,110);
+        strategy=new(){Action=new(Movement.Navigate,new(goal.X,goal.Y))};
+        if(!CharacterPolicies.TryBind("Safety",actor,agent,strategy,new(),out handle,out var error))
             throw new Exception($"bind {error} gate={Gate} provider={NavigationServices.Current?.Provider}");
     }
 
     bool Reject()
     {
-        bool success=AgentRuntime.TryBind("Denied",actor,new CharacterAgent(actor),this,new(),out var invalid,out var error);
+        bool success=CharacterPolicies.TryBind("Denied",actor,new CharacterAgent(actor),strategy,new(),out var invalid,out var error);
         if(success)invalid.Dispose();
         return !success && error==BindError.AttachFailed;
     }
@@ -85,6 +98,7 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
         {
             case 45:
                 capture.UnpatchSelf();
+                CheckScope();
                 prior=agent.Commands;
                 plugin.OnContentLoaded();
                 break;
@@ -92,6 +106,7 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
                 Check("contentReload",Stopped && NavigationServices.Current?.Provider==provider);
                 Bind();break;
             case 100:
+                CheckScope();
                 prior=agent.Commands;
                 authority=(Func<bool>)field.GetValue(registry);
                 field.SetValue(registry,(Func<bool>)(()=>false));
@@ -110,6 +125,7 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
                 finally{controller.SetValue(actor,old);}
                 Bind();break;
             case 155:
+                CheckScope();
                 prior=agent.Commands;
                 plugin.Dispose();
                 Check("unload",Stopped && !Gate && Installed()==0);
@@ -129,6 +145,7 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
                 Check("reinstall",Gate && Installed()>=2 && NavigationServices.Current?.Provider==provider);
                 Bind();break;
             case 235:
+                CheckScope();
                 prior=agent.Commands;
 #if CLIENT
                 previous=Character.Controlled;
@@ -150,10 +167,5 @@ internal sealed class SafetyTrial : IPolicy<ControlSnapshot,ControlIntent>
                 return true;
         }
         return false;
-    }
-    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s,CancellationToken token)
-    {
-        var m=s.Movement;
-        return ValueTask.FromResult(new ControlIntent(new(m.Version,Motion.Navigate,default){Goal=new(m.Goal,m.Version)},s.Epoch));
     }
 }

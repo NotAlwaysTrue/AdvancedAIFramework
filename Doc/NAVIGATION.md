@@ -4,31 +4,22 @@ AAF uses Barotrauma's WayPoint graph in single player and on the multiplayer ser
 
 ## Choose how to move
 
-| Input from your mod | Character setup | Policy action |
-|---|---|---|
-| Direction or posture | Bind a [CharacterAgent](../CsProjectSource/SharedProject/SharedSource/Navigation/CharacterAgent.cs) | `Walk`, `Swim`, `Climb`, `Drop` or `Stop` |
-| Ordered world positions | Call `SetPath` | `FollowPath` |
-| Route nodes with interactions | Track items and call `SetRoute` | `FollowRoute` with a goal |
-| Fixed point or item | Track the original item if applicable | `Navigate` with a goal |
+Use [the contract](PERCEPTION.md) in the strategy and retain the navigation service in the host. Use System.Numerics.Vector2 display units for policy positions.
 
-Use the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) for all four cases. Set up the character on the simulation thread. Read `snapshot.Movement.Progress` in the policy. A successful path query means the service found a route. Wait for `Progress.Arrived` to report arrival.
+| Goal | Strategy request | Simulation-side setup |
+| --- | --- | --- |
+| Stop or move | Movement.Stop or Movement.Walk with direction | The host owns character input |
+| Supplied positions | Movement.FollowPath | Call CharacterAgent.SetPath with the ordered points |
+| Explicit destination | Movement.Navigate with point | The selected service plans and rechecks movement |
+| Station | Movement.Navigate with the declared task point and Station | A team master validates the reservation |
 
 ## Request a route
 
-For normal execution a policy returns the same intent each decision while pursuing a fixed destination.
-
 ```csharp
-var movement = new Intent(snapshot.Movement.Version, Motion.Navigate, default)
-{
-    Goal = new NavigationGoal(destination, goalVersion),
-    Station = "workbench",
-    ReservationVersion = leaseVersion,
-    AllowReplan = true
-};
-return new ControlIntent(movement, snapshot.Epoch);
+return ValueTask.FromResult(new ActionIntent(Movement.Navigate, point));
 ```
 
-Use `AdvancedAIFramework.Navigation` for these types. Positions default to world coordinates in display units. Register any goal item with `CharacterAgent.TrackItem` on the simulation thread before binding. The framework validates the original entity and only drives the owning character while authorized.
+Only Self.Arrived reports arrival. Keep path costs, item tracking, dynamic obstacles and reachability in the host. The executor can use live information. The remaining service notes describe privileged game integration and diagnostics.
 
 ## Input resources and ladder fire
 
@@ -40,134 +31,15 @@ The actor must already hold one loaded, non-charging firearm. A clear visual or 
 
 ## Character control
 
-Bind an `IPolicy<ControlSnapshot, ControlIntent>`. Keep game objects on the simulation thread. An ordinary decision returns the authorized movement and the observed epoch. The default source is Off. Engagement and tactical reload requests preserve the assigned movement. An explicit resupply request gives the executor a separate trip to a locker.
-
-```csharp
-var m = snapshot.Movement;
-var p = m.Progress;
-var stop = new Intent(m.Version, Motion.Stop, default);
-if (snapshot.Returned)
-    return retake ? new ControlIntent(movement, snapshot.Epoch, ControlOrder.Retake)
-                  : new ControlIntent(stop, snapshot.Epoch);
-if (p.Arrived && p.GoalVersion == goalVersion)
-    return new ControlIntent(stop, snapshot.Epoch, ControlOrder.Return)
-        { ReturnCondition = new(p.Generation, p.GoalVersion) };
-return new ControlIntent(movement, snapshot.Epoch);
-```
-
-An unconditional Return uses the same empty Stop without a condition. AAF releases its route and inputs, keeps the binding observable and increments the epoch. An accepted Retake starts a new generation. Pausing suspends observation and preserves the explicit return lock. A temporary combat yield has `Returned == false`. Check `LastControl.Previous` for the original navigation outcome and use a task progress reader for business completion.
-
-Enable `EnablePolicyCombat` on a human binding. For character attacks, register candidates with `agent.TrackCharacter(character)` after binding. Select a visible token from `snapshot.Targets`. Calling `UntrackCharacter` retires the token. A new entity with the same numeric ID cannot inherit it.
-
-```csharp
-var request = new CombatRequest(++sequence, AdvancedAIFramework.Navigation.CombatAction.Engage,
-    chosenToken, snapshot.SimulationTime + 0.2);
-return new ControlIntent(movement, snapshot.Epoch, Source: CombatSource.Policy, Request: request);
-```
-
-The policy executor checks both hands, ordinary inventory slots and one level of accessible carried storage for weapons suitable for the visible hostile. It ranks each positive `CombatPriority` by `CombatPriority / (1 + secondsUntilReady)`. A ready weapon keeps its full rating. Ties favor equipped items, then the right hand or the first stored candidate. Non-positive ratings stay unchanged.
-
-For a stored gun or melee weapon, the native cooldown estimate is `max(remainingCooldown, min(Reload, 1 second))`. A weapon with a 0.5-second reload draws in 0.5 seconds when ready. If it still has 1.5 seconds of cooldown, the wait remains 1.5 seconds. Once equipped, the executor uses the live timer each step, including changes made by a plugin.
-
-For guns and tools, the equip rotation runs alongside the cooldown. The estimate takes the longer of the two remaining times. A gun then needs its missing charge, including any charge lost while waiting. An aimed melee weapon needs the remaining swing wind-up to π/4 at 3 radians per second. A priority 99 coil rifle with a 1-second draw and a 0.25-second charge scores 44 while stored and 99 when fully charged and ready. Turning, muzzle alignment and line of fire are checked separately, so the shot can take longer.
-
-An upgrade must fit the available hand slots. The executor tries an empty hand first, then replaces the weaker hand. A two-handed weapon needs both hands. If displaced items cannot be stowed safely, the executor skips that upgrade. A successful equip reports `Deferred` with reason `Equipping`. The executor respects native delays and checks aim and safety again before use. During cooldown or wind-up the other ready hand can attack without replacing the better weapon. The executor uses only the selected component. It does not fetch items from the world, pursue or switch targets.
-
-* `MeleeWeapon` can wind up while closing. A swing needs sufficient reach, a clear arc and any required contents. A swing in progress blocks both hands.
-* `RangedWeapon` needs a suitable loaded projectile and any other required contents. The default engagement limit is 1,000 display units. The executor waits through reload cooldown and drives native charging while the line of fire stays clear.
-* `RepairTool` needs positive combat priority, a usable environment, sufficient range and any required fuel. This includes welding tools and flamers. Use `Engage` for sustained output.
-
-An empty `RangedWeapon` can compete for selection when the actor carries supplies for all missing `Contained` requirements. AAF checks ordinary slots first, then one level of accessible carried storage. It respects item restrictions and target slots, skips locked storage and headsets, and leaves ammunition in other weapons alone. AAF equips a stored gun before loading it and checks supplies again in hand. A usable gun keeps its current ammunition.
-
-Each reload inserts one item per missing requirement, such as a magazine, a loose round, or a spear and a battery together. A single replacement can trade slots with a depleted magazine. For stacked spares the actor needs room to stow the spent magazine. Without a safe destination the executor skips that reload. A successful transfer reports `Deferred / Reloading`. Cancelling the request leaves the loaded items in place.
-
-Selection and execution both use `max(remainingCooldown, Reload)` for a reload. This overlaps the draw and shot timers. The live gun timer then counts down while the actor can aim or use the other hand. The executor checks projectile selection, charge and line of fire again before firing. Allow time for all these steps in the action and request deadlines.
-
-Plugin subclasses are found through the base component type and receive the same native `Use` call. A ranged subclass that supplies a public instance `Projectile FindProjectile(bool triggerOnUseOnContainers)` controls ammo selection, including when the method is inherited from an intermediate class. AAF passes `false` during checks and respects a null result. The weapon still has to satisfy its configured contained-item requirements. A non-projectile subclass such as the vanilla paint sprayer stays ineligible.
-
-Shots and tools wait for muzzle alignment and check for walls and intervening bodies up to the target. Spread, penetration, blast effects and later movement can still cause collateral damage. `Executed` records a swing start or successful component use. Damage requires separate evidence.
-
-`EngageOnce` spends its single attempt at the swing, shot or tool activation. Equipping, reloading, aiming and charging do not consume it. `Engage` can try once per step. A new target or renewal needs a larger positive sequence. Repeating an identical request cannot extend its original action or group deadline. Return, cancellation and source changes end the request. Select [Vanilla](VANILLA-COMBAT.md) explicitly to enable native decisions.
-
-Read `ControlEvents`, `RequestEvents`, `Receipts` and `CombatEvents` with independent cursors. Save each page's `Next`. On `ScopeChanged`, discard prior episode state. Record missing ranges before consuming retained events. Request sequence numbers and event cursor numbers are independent.
+Use CharacterPolicies.TryBind and report explicitly supplied orders. The runtime checks its internal control epoch and the current binding before executing each action. Use Ownership.Keep, Return, ReturnOnArrival and Retake. A returned member waits for retake. Stop renewing actions to let their authorization expire.
 
 ### Directed shots and cover
 
-The two extensions are independent and disabled by default. Both use policy combat on a human binding. A direction or point needs no tracked character. A covered character still needs a live token from this binding and episode.
-
-```csharp
-var agent = new CharacterAgent(bot)
-{
-    EnablePolicyCombat = true,
-    EnableDirectedFire = true,
-    EnableCoverFire = true,
-    AllowedSensors = SensorKind.Visual | SensorKind.Thermal
-};
-```
-
-Choose one request per decision. Keep the original value across repeated decisions for a single attempt. Use a new sequence for a new command, a changed aim or a renewed sustained order. Set the action lifetime and request expiry long enough to draw, load and charge the gun.
-
-```csharp
-var until = snapshot.SimulationTime + 2.5;
-var shot = CombatRequest.FireDirection(++sequence, CombatAction.EngageOnce,
-    new Vector2(1, 0), distance: 600, expiresAt: until);
-// Alternatively, use a fixed point supplied by the policy.
-var point = CombatRequest.FireAtPosition(++sequence, CombatAction.Engage,
-    lastKnownWorldPosition, until);
-return new ControlIntent(movement, snapshot.Epoch, Source: CombatSource.Policy, Request: shot);
-```
-
-Directions use world axes and move with the shooter's aim source. A point stays fixed in world space, including the origin. The direction must be finite and nonzero. The distance must be positive and at most 1,000 display units. A point outside that limit or too close to the barrel waits for movement. Directed shots reject character, sensor, penetration and supply payloads. Their feedback has no target ID. A wall or another character in the checked segment prevents firing. **The bullet can travel beyond that segment.** A shorter check distance does not shorten its range.
-
-```csharp
-// Select a hostile from the tracked contacts in this decision.
-var covered = new CombatRequest(++sequence, CombatAction.Engage, contact.Target, until)
-{
-    AllowedSensors = SensorKind.Visual | SensorKind.Thermal,
-    AllowPenetration = true
-};
-```
-
-`Targets` and ordinary sight history stay visual. Each `Contacts` entry contains a tracked token, a `Sources` mask, the authorized world position and the simulation step. The executor checks the intersection of binding and request permissions, preferring visual sight. Thermal requires a working, equipped head wearable whose resolved StatusHUD configuration declares thermal goggles and a positive range. The range includes its boundary. Hidden thermal signatures cannot grant that source. The authority uses the prefab even on a dedicated server. Only `Visual` and `Thermal` are available for combat.
-
-The executor checks target eligibility and current perception before charging and firing. An obscured target needs both cover permissions. The physical barrel must remain clear. The supported penetration path uses one native hitscan projectile and one ray on the same submarine. AAF orders the native ray hits, counts distinct wall and door bodies, and requires the count to stay below the total and any positive structure limit. Held and stored guns compete on eligible ammunition. The live selector is checked again after a transfer and before use. An intervening character blocks the shot. A ray that can continue beyond the intended target checks the remaining hitscan range for bystanders, conservatively ignoring intervening cover there.
-
-Physical projectiles, multiple shots, unknown stops, custom launch overrides and cross-submarine targets have no penetration approval. Unobstructed ordinary combat keeps its existing behavior. Spread, explosions and target motion can still cause a miss or collateral damage. Read `Sensor` and `WeaponId` on request feedback. Reasons include `SensorLost`, `OutOfRange`, `MuzzleBlocked`, `OccupiedReach`, `InsufficientPenetration` and `UnknownBallistics`. Only local test instrumentation exposes individual collision bodies.
+Use Fire with Attack.Once or Attack.Engage and one of a current ContactKey, an explicit point or a direction and distance. The agent must grant policy combat and any directed or cover-fire options. The executor rechecks target authorization, friendliness, occlusion, weapons and projectile safety. Thermal contacts require working equipment and expire with observation. Sequence numbers identify logical requests. Renew a pending single attempt with the same sequence. Only a new order gets a new sequence. A strategy receives acceptance or observable execution. Exact reasons, target identities and damage stay in the host.
 
 ### Policy requests for ammunition
 
-`TacticalReload` and `Resupply` work without an enemy. Neither action fires. The policy decides when to request each action. `Engage` and `EngageOnce` still only reload a gun that cannot fire from its current contents.
-
-`snapshot.Firearms` contains the held guns. Each entry has `WeaponId`, `Ammo` and `Spares`. Pass `gun.Ammo` as a single `AmmoState` value. Its `LoadedRounds` counts live loose rounds. Its `MagazinePercent` reports magazine condition from 0 to 100, or `null` when no magazine containing a projectile is observed. `Spares` counts compatible items carried separately. One magazine counts as one spare.
-
-These values describe physical contents. A mod's projectile selector still determines whether it can fire. Supply a `weaponId` to choose a hand. Omitting it selects the eligible held gun with the highest combat priority. A request stays with that weapon and ends if the actor puts it away.
-
-Create a request once per order and keep returning it until `snapshot.LastTerminal.Sequence` matches. Use the same sequence counter as attacks. For example, keep a nullable `CombatRequest? pending` field per binding and episode. Set `fetch` when the policy wants to collect two spare items. Clear the completed order before starting the next one.
-
-```csharp
-var stop = new Intent(snapshot.Movement.Version, Motion.Stop, default);
-if (pending is { } active && snapshot.LastTerminal.Sequence == active.Sequence)
-{
-    pending = null;
-    return new ControlIntent(stop, snapshot.Epoch);
-}
-if (pending == null)
-{
-    if (snapshot.Firearms.IsDefaultOrEmpty) return new ControlIntent(stop, snapshot.Epoch);
-    var gun = snapshot.Firearms[0];
-    pending = fetch
-        ? CombatRequest.Resupply(++sequence, snapshot.SimulationTime + 15, amount: 2, weaponId: gun.WeaponId)
-        : CombatRequest.TacticalReload(++sequence, snapshot.SimulationTime + 3, weaponId: gun.WeaponId);
-}
-return new ControlIntent(stop, snapshot.Epoch, Source: CombatSource.Policy, Request: pending);
-```
-
-- `TacticalReload` tops up a loose ammunition stack one round per eligible step, or exchanges a partial magazine for the fullest available matching magazine with more charge. It keeps the old magazine. An empty gun first uses the ordinary reload checks, including any required battery. The gun's cooldown applies after loading. This action also works alongside a walking or navigation intent.
-- `Resupply` requires a plain Stop without a station lease or group resource. Give the request enough time for the trip. Keep submitting the same request before each action or plan expires. For this action only, consecutive authorizations can extend the trip up to its original `ExpiresAt`. A gap, cancellation or terminal result prevents a restart with that sequence. The policy should send its next movement after completion or cancellation.
-- Pass `supplyId: cabinet.ID` using the ID of an item registered through `agent.TrackItem(cabinet)` on the simulation thread. Omit it to choose the nearest eligible locker on the actor's current friendly submarine by straight-line distance. An automatic trip can continue to another locker when stock runs out. An explicit trip stays with its designated source.
-- The navigator approaches the source. The executor checks identity, position, access, visibility, interaction range and stock before taking ammunition. It takes one matching round or magazine per step into ordinary slots or an accessible carried mobile container. The requested amount counts additional items. Loading them into the gun is a separate action.
-
-`Deferred / SeekingSupply` reports travel. `Executed / Reloading` and `Executed / Resupplying` report inventory operations. Read `WeaponId`, the source `TargetId` for a trip, and cumulative `Transferred` on feedback. Terminal reasons include `Completed`, `AlreadyLoaded`, `NoSupply`, `NoWeapon`, `NoSpace`, `Unreachable`, `Expired` and `Cancelled`. Partial transfers remain with the actor. Check the final count before requesting more.
+Request Attack.Reload or Attack.Resupply. The executor selects and checks live supplies. A policy can see its own loaded rounds when enabled. Locker identities, routes and hidden quantities are unavailable. The details below refer to host navigation capabilities.
 
 ## Obstacle clearance
 

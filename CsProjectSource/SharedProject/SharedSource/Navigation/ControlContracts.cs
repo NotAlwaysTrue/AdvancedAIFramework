@@ -30,6 +30,7 @@ public readonly record struct AmmoState(int LoadedRounds, float? MagazinePercent
 public readonly record struct FirearmState(ushort WeaponId, AmmoState Ammo, int Spares);
 public readonly record struct CombatRequest(long Sequence, CombatAction Action, CharacterRef Target, double ExpiresAt)
 {
+    internal Contracts.ContactKey? Authorization { get; init; }
     public ushort? WeaponId { get; init; }
     public ushort? SupplyId { get; init; }
     public int Amount { get; init; } = 1;
@@ -86,6 +87,7 @@ public readonly record struct ArrivalCheck(long Generation, long GoalVersion);
 public readonly record struct ControlIntent(Intent Movement, long Epoch, ControlOrder Order = ControlOrder.Keep,
     CombatSource Source = CombatSource.Off, CombatRequest? Request = null)
 {
+    internal AdvancedAIFramework.Contracts.Inspect? Inspect { get; init; }
     public CustomActionRequest? Custom { get; init; }
     public ArrivalCheck? ReturnCondition { get; init; }
 
@@ -134,6 +136,9 @@ public readonly record struct ControlSnapshot(Snapshot Movement, long Epoch, Con
     ControlCapabilities Capabilities, ImmutableArray<CharacterRef> Targets, CombatRequestFeedback Combat,
     ControlResult LastControl)
 {
+    internal AdvancedAIFramework.Perception.Delivery? Delivery { get; init; }
+    internal CombatRequest? PendingRequest { get; init; }
+    internal CustomActionRequest? PendingOperation { get; init; }
     private readonly ImmutableArray<CustomActionRef> customActions;
     public ImmutableArray<CustomActionRef> CustomActions
     {

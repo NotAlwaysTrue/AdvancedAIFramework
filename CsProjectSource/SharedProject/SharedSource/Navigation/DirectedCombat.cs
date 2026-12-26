@@ -29,6 +29,7 @@ public sealed partial class CharacterAgent
             { WeaponId = selectedWeapon ?? supplyGun?.Item.ID, Transferred = transferred, Sensor = activeSensor };
         if (result == requestFeedback) return;
         requestFeedback = result;
+        RecordRestricted(result);
         RequestEvents.Add(result);
         if (policy && status is CombatStatus.Ended or CombatStatus.Faulted or CombatStatus.Unsupported)
         {
@@ -75,7 +76,9 @@ public sealed partial class CharacterAgent
         if (context.SimulationTime >= ledger.Deadline) PublishCombat(CombatStatus.Ended, CombatReason.Expired);
         else if (!Authorized(request)) PublishCombat(CombatStatus.Unsupported, CombatReason.Unauthorized);
         else if (request.NeedsEnemy && Resolve(request.Target) == null)
-            PublishCombat(CombatStatus.Ended, CombatReason.InvalidTarget);
+            // Expired perception grants deliberately retire their entity reference. The host
+            // should report loss of the authorized fix, including when the entity still exists.
+            PublishCombat(CombatStatus.Ended, request.Authorization.HasValue ? CombatReason.SensorLost : CombatReason.InvalidTarget);
     }
 
     internal static bool CombatWindow(Intent step, NavigationState state, bool busy) =>

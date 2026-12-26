@@ -13,6 +13,9 @@
   </ItemGroup>
 
   <Import Project="..\References.props" />
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\Contracts\AdvancedAIFramework.Contracts.csproj" PrivateAssets="all" />
+  </ItemGroup>
 
   <PropertyGroup>
     <BarotraumaPackageAssembly Condition="'$(UsePublicizedAssemblies)' != 'true'">$(PkgBarotrauma_ReferenceAssemblies_Vanilla)</BarotraumaPackageAssembly>

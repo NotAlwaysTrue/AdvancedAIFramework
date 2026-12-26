@@ -22,6 +22,7 @@ public sealed partial class CharacterAgent
         EventScope current = new(context.RoundId,context.Id,context.EpisodeId);
         if (scope == current) return;
         scope = current;
+        ResetPerception();
         ResetControl();
         Receipts.Reset(scope);
         CombatEvents.Reset(scope);

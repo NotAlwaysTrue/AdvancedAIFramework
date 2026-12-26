@@ -59,6 +59,7 @@ public sealed partial class CharacterAgent : IDecisionObserver<ControlSnapshot>
     {
         snapshot = default;
         if (capturing || validatingCustom || executing?.Calling == true) return false;
+        if (Restricted) return CaptureRestricted(out snapshot);
         if (subscriptions.IsEmpty && allowedActions.IsEmpty) { snapshot = ObserveBase(); return true; }
         capturing = true;
         try

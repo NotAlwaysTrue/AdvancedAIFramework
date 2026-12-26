@@ -302,6 +302,7 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         {
             if (controller != null && Active.GetValueOrDefault(controller) == this) Active.Remove(controller);
             ResetControl();
+            ClearPerception();
         }
     }
 }

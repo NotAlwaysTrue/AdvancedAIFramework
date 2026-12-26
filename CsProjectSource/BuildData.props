@@ -4,8 +4,8 @@
     IMPORTANT: Don't make use of special (ie: spaces / : ; , \ < > ?) (periods "." are good) and non-english characters in the ModName.
      -->    
     <ModName>AdvancedAIFramework</ModName>
-    <Version>2.1.0-preview</Version>
-    <InformationalVersion>2.1.0-preview</InformationalVersion>
+    <Version>3.0.0-preview.1</Version>
+    <InformationalVersion>3.0.0-preview.1</InformationalVersion>
     <RepositoryURL></RepositoryURL>
 
     <!-- 

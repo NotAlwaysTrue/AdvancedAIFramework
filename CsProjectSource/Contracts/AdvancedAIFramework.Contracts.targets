@@ -1,0 +1,10 @@
+<Project>
+  <!-- Consumers set AafPolicyProject on isolated policy projects. Runtime admission checks compiled references too. -->
+  <Target Name="CheckPolicyReferences" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences"
+          Condition="'$(AafPolicyProject)' == 'true' Or '$(MSBuildProjectName)' == 'AdvancedAIFramework.Contracts'">
+    <ItemGroup>
+      <ForbiddenPolicyReference Include="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' != 'Microsoft.NETCore.App' And '%(ReferencePath.Filename)' != 'AdvancedAIFramework.Contracts'" />
+    </ItemGroup>
+    <Error Condition="'@(ForbiddenPolicyReference)' != ''" Code="AAF3001" Text="Policy projects can only reference .NET and AdvancedAIFramework.Contracts. Remove @(ForbiddenPolicyReference->'%(Filename)', ', ')." />
+  </Target>
+</Project>

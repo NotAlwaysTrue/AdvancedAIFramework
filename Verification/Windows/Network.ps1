@@ -1,4 +1,4 @@
-param([ValidateSet('custom','ladder','fire','station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1,2)][int]$Clients=1,[ValidateRange(1024,65534)][int]$Port=38258)
+param([ValidateSet('perception','custom','ladder','fire','station','session','handoff','safety','terrain','dock','qualify','suite','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','regression','pure','parallel','yield','control','directed','crossing','once','mixed','swap')][string]$Mode='regression',[switch]$WayPoint,[ValidateRange(1,2)][int]$Clients=1,[ValidateRange(1024,65534)][int]$Port=38258)
 if ((Split-Path $PSScriptRoot -Leaf) -ne 'JointTrial' -or
     (Split-Path (Split-Path $PSScriptRoot -Parent) -Leaf) -ne '.local') {
     throw 'Run the staged copy in .local/JointTrial. See Verification/Windows/README.md.'
@@ -36,7 +36,8 @@ if ($Mode -in 'fire','ladder') {
 }
 foreach($side in 'Server','Client'){ Copy-Item "$PSScriptRoot/Network/bin/$side/JointNet$side.dll" $probe -Force }
 Set-Content "$probe/filelist.xml" '<ContentPackage name="JointNet"><Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" /><PluginInfo file="%ModDir%/PluginInfo.xml" /></ContentPackage>'
-Set-Content "$probe/PluginInfo.xml" '<PluginInfos><MainAssemblyInfo assemblypath="%ModDir%/JointNetServer.dll" platforms="Windows" targets="Server" /><MainAssemblyInfo assemblypath="%ModDir%/JointNetClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
+Copy-Item "$PSScriptRoot/Network/bin/Client/PolicyProbe.dll" $probe -Force
+Set-Content "$probe/PluginInfo.xml" '<PluginInfos><ExtraAssemblyInfo assemblypath="%ModDir%/PolicyProbe.dll" platforms="Windows" targets="Client,Server" /><MainAssemblyInfo assemblypath="%ModDir%/JointNetServer.dll" platforms="Windows" targets="Server" /><MainAssemblyInfo assemblypath="%ModDir%/JointNetClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
 [xml]$config=Get-Content "$game/config_player.xml" -Raw
 $list=$config.SelectSingleNode('/config/contentpackages/regularpackages')
 $list.RemoveAll()
@@ -63,7 +64,7 @@ foreach($name in ($names+@('JointNet'))){
 
 $approval.Save("$game/Data/approvedassemblies.xml")
 if ($Clients -eq 2) {
- if ($Mode -notin 'ladder','custom') {throw 'Two observers require the ladder or custom trial'}
+ if ($Mode -notin 'ladder','custom','perception') {throw 'Two observers require the ladder, perception or custom trial'}
  $second=Join-Path $PSScriptRoot 'Observer'
  if (!(Test-Path $second)) {
     Copy-Item -LiteralPath $game -Destination $second -Recurse
@@ -127,6 +128,20 @@ try {
   $log="$game/net$side.log"
   Copy-Item $log "$PSScriptRoot/$tag-$side.log"
   Get-Content $log -Tail 3
+ }
+}
+if ($Mode -eq 'perception') {
+ $result=Get-Content "$PSScriptRoot/$tag-Server.log" -Raw
+ if ($result -notmatch 'PASS map order event scope loss reacquisition' -or $result -notmatch 'DONE perception') {
+  throw "Incomplete perception trial in $tag"
+ }
+ $peers=@('Client')
+ if ($Clients -eq 2) { $peers += 'Observer' }
+ foreach ($peer in $peers) {
+  $evidence=Get-Content "$PSScriptRoot/$tag-$peer.log" -Raw
+  if ($evidence -match 'authority=True' -or $evidence -notmatch 'screen=GameScreen authority=False') {
+   throw "Missing client authority evidence in $tag $peer"
+  }
  }
 }
 if ($Mode -eq 'custom') {

@@ -13,7 +13,11 @@ if ($ExpectedVersion -and $ExpectedVersion -cne $version) {
     throw "Requested '$ExpectedVersion' does not match $id $version."
 }
 
-dotnet pack $project -m:1 -c Release -o "$root/bin/Packages" | Out-Host
+dotnet pack "$root/CsProjectSource/Contracts" -m:1 -c Release -o "$root/bin/Packages" -p:NuGetAudit=false | Out-Host
+if ($LASTEXITCODE) { throw 'Contract package failed.' }
+$contract = "$root/bin/Packages/AdvancedAIFramework.Contracts.$version.nupkg"
+if (!(Test-Path $contract)) { throw 'Contract version mismatch.' }
+dotnet pack $project -p:NuGetAudit=false -m:1 -c Release -o "$root/bin/Packages" | Out-Host
 if ($LASTEXITCODE) { throw "Pack failed for $project" }
 
 $package = "$root/bin/Packages/$id.$version.nupkg"
@@ -24,7 +28,9 @@ try {
     $metadata = $spec.package.metadata
     if ($metadata.id -cne $id -or $metadata.version -cne $version -or
         $metadata.repository.url -cne 'https://github.com/NotAlwaysTrue/AdvancedAIFramework' -or
-        $spec.GetElementsByTagName('dependency').Count) {
+        $spec.GetElementsByTagName('dependency').Count -ne 1 -or
+        $spec.GetElementsByTagName('dependency')[0].id -ne 'AdvancedAIFramework.Contracts' -or
+        $spec.GetElementsByTagName('dependency')[0].version -ne $version) {
         throw "Unexpected package metadata in $package"
     }
     if ($env:GITHUB_ACTIONS -eq 'true' -and $metadata.repository.commit -ne $env:GITHUB_SHA) {

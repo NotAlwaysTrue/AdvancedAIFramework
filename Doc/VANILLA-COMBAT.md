@@ -1,13 +1,13 @@
 # Vanilla combat during AAF navigation (preview)
 
-A human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Grant permission at binding and choose `new ControlIntent(movement, snapshot.Epoch, Source: CombatSource.Vanilla)` in the policy. The console changes permission only. In multiplayer the server owns the decision.
+A human bot can use the game's combat objectives while AAF controls its route. This is opt-in per binding. Grant permission at binding and choose `new ActionIntent(Movement.Navigate, point, Fire: new(Attack.Vanilla, 0))` in the policy. The console changes permission only. In multiplayer the server owns the decision.
 
 ```csharp
 var agent = new CharacterAgent(bot) { EnableVanillaCombat = true };
 agent.SetGoal(destination);
 ```
 
-Bind this instance with the [usual navigation policy](NAVIGATION.md). Read `agent.CombatState` and `agent.CombatTargetId` on the simulation thread. To change an existing binding, run `aaf_list` in single player or on the server. Use the individual binding ID from that list, even for group members.
+Bind this instance with the [isolated navigation policy](PERCEPTION.md). Read `agent.CombatState` and `agent.CombatTargetId` on the simulation thread. To change an existing binding, run `aaf_list` in single player or on the server. Use the individual binding ID from that list, even for group members.
 
 ```text
 aaf_combat 12 on

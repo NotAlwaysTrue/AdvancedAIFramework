@@ -32,6 +32,7 @@ foreach (string platform in platforms)
 {
     foreach (string target in targets)
     {
+        sb.Append($"  <ExtraAssemblyInfo assemblypath=\"{modDir}/bin/{platform}/{target}/AdvancedAIFramework.Contracts.dll\" platforms=\"{platform}\" targets=\"{target}\" />").Append('\n');
         sb.Append(string.Format(
             "  <MainAssemblyInfo assemblypath=\"{0}/bin/{1}/{2}/{3}{2}.dll\" platforms=\"{1}\" targets=\"{2}\" />",
             modDir, platform, target, ModName)).Append('\n');

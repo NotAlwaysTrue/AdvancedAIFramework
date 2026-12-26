@@ -52,7 +52,10 @@ public readonly record struct GroupMember<TObservation>(GroupMemberKey Key, long
 
 /// <summary>Global and member payloads must be self-contained, immutable values supplied by the caller.</summary>
 public sealed record GroupSnapshot<TGlobal, TObservation>(GroupFrame Frame, TGlobal Global,
-    ImmutableArray<GroupMember<TObservation>> Members);
+    ImmutableArray<GroupMember<TObservation>> Members)
+{
+    internal Perception.FrozenOrders? Orders { get; init; }
+}
 
 /// <summary>Resource keys are ordinal and exclusive within a plan. The master checks live ownership.</summary>
 public readonly record struct GroupAction<TAction>(GroupMemberKey Key, TAction Action, string? ExclusiveResource = null)

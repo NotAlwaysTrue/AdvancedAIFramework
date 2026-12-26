@@ -56,6 +56,7 @@ public sealed partial class CharacterAgent
     {
         activeSensor = SensorKind.None;
         if (request.Directed) return CombatReason.None;
+        if (Restricted && !StillDetected(request)) return CombatReason.SensorLost;
         if (enemy == null || Resolve(request.Target) != enemy || !enemy.Enabled || enemy.IsIncapacitated ||
             human.IsFriendly(enemy) || enemy.IsEscorted || !AIObjectiveFightIntruders.IsValidTarget(enemy, actor, false))
             return CombatReason.InvalidTarget;

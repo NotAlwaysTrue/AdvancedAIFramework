@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <PlatformName>Windows</PlatformName>
+    <BuildTarget>Client</BuildTarget>
+    <AssemblyName>CombatTrialClient</AssemblyName>
+    <DefineConstants Condition="'$(WithFramework)'=='true'">$(DefineConstants);WITH_AAF</DefineConstants>
+    <OutputPath>bin/$(WithFramework)/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="GameVersion" Value="1.15.40.0" />
+    <PackageReference Include="HarmonyX" Version="2.16.0" />
+    <PackageReference Include="System.Collections.Immutable" Version="9.0.0" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Vanilla.Publicized" Version="1.15.40.0" />
+    <PackageReference Include="Barotrauma.ReferenceAssemblies.Libraries" Version="1.15.40.0" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(WithFramework)'=='true'">
+    <Reference Include="AdvancedAIFrameworkClient"><HintPath>../../../bin/Windows/Client/AdvancedAIFrameworkClient.dll</HintPath></Reference>
+    <Reference Include="AdvancedAIFramework.Contracts"><HintPath>../../../bin/Windows/Client/AdvancedAIFramework.Contracts.dll</HintPath></Reference>
+    <ProjectReference Include="../../../Verification/PolicyProbe/PolicyProbe.csproj" />
+  </ItemGroup>
+</Project>

@@ -50,7 +50,7 @@ public enum AgentState { Attaching, Running, Paused, Stopped }
 public enum BindError
 {
     None, NoRound, NoAuthority, InvalidArgument, TargetOccupied, InvalidTarget, AttachFailed,
-    WrongThread, AgentOccupied, GroupFull, GroupStopped, QueryBudgetExceeded
+    WrongThread, AgentOccupied, GroupFull, GroupStopped, QueryBudgetExceeded, RestrictedPolicyRequired
 }
 
 public sealed record AgentOptions
@@ -73,6 +73,12 @@ public sealed record RuntimeOptions
     public int QueueCapacity { get; init; } = 256;
     public int MaxConcurrency { get; init; } = Math.Max(1, Environment.ProcessorCount / 2);
     public int MaxBatchSize { get; init; } = 32;
+    /// <summary>Additional independent batches to admit for asynchronous handoff.
+    /// Zero preserves tick-based admission. Inference timeout includes the handoff wait.</summary>
+    public int InferencePrefetch { get; init; }
+    /// <summary>On Windows, lower a normal worker to BelowNormal only while
+    /// entering a policy. The original priority is restored before awaiting it.</summary>
+    public bool LowerInferencePriority { get; init; }
 }
 
 public sealed class AgentContext

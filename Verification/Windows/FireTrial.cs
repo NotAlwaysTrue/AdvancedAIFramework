@@ -5,10 +5,13 @@ using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 using HarmonyLib;
 using System.Diagnostics;
-using CombatAction = AdvancedAIFramework.Navigation.CombatAction;
+using AdvancedAIFramework.Contracts;
+using PolicyProbe;
+using Attack = AdvancedAIFramework.Contracts.Attack;
+using Shot = AdvancedAIFramework.Contracts.Fire;
 
 // Same lane and live weapon components in the editor and on the private server.
-internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
+internal sealed class FireTrial
 {
     static readonly string[] Cases = ["right", "left", "point", "repeat", "occupied", "wall",
         "native-stop", "native-pass", "stop", "pass", "limit", "two-stop", "two-pass",
@@ -21,17 +24,16 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
     readonly CharacterAgent agent;
     readonly IAgentHandle handle;
     readonly List<Projectile> rounds = [];
-    CharacterRef token;
+    ContactKey? token;
     EventCursor cursor;
     int index, tick, uses, attempts;
-    bool failed, charged, acquired;
+    bool failed, charged, acquired, directed;
     long lastAttempt;
     readonly FireCost cost = new();
     float hp, guardHP;
     Item head, weapon, spare;
     CombatReason reason;
-    sealed record Order(CombatRequest Request);
-    volatile Order command;
+    readonly CommandPolicy policy = new();
 
     internal FireTrial(AICharacter[] crew, Vector2 origin, Action<string> log)
     {
@@ -49,9 +51,11 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
         }
         actor.Info.SetSkillLevel("weapons".ToIdentifier(), 100);
         agent = new(actor) { EnablePolicyCombat = true, EnableDirectedFire = true, EnableCoverFire = true,
+            Vision = new(1000,360,true,1),
+            EnvironmentVisible = (_,_) => index < Cases.Length && Cases[index] != "cost-sensor",
             AllowedSensors = SensorKind.Visual | SensorKind.Thermal
         };
-        if (!AgentRuntime.TryBind("FireTrial", actor, agent, this,
+        if (!CharacterPolicies.TryBind("FireTrial", actor, agent, policy,
             new() { ActionLifetime = TimeSpan.FromSeconds(3) }, out handle, out var error))
             throw new Exception(error.ToString());
         var hud = typeof(StatusHUD);
@@ -85,10 +89,9 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
         charged = acquired = false;
         rounds.Clear();
         head = weapon = spare = null;
-        if (token != default) { agent.UntrackCharacter(token); token = default; }
+        token = null;
         if (!clear && name is not ("wall" or "too-far") || name is "cost-visual" or "cost-sensor")
         {
-            token = agent.TrackCharacter(target);
             if (name is not ("no-goggles" or "cost-visual"))
                 Spawn("thermalgoggles", actor.Inventory, InvSlotType.Head, item => head = item);
         }
@@ -131,37 +134,48 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
         {
             hp = target.Vitality;
             guardHP = guard.Vitality;
-            var s = agent.Observe();
-            acquired = s.Contacts.Any(c => c.Target == token && c.Sources == SensorKind.Thermal) && !s.Targets.Contains(token);
+            var contacts=agent.ObservedContacts;
+            directed=name is "right" or "left" or "point" or "repeat" or "occupied" or "wall" or
+                "too-far" or "cancel" or "diagonal" or "cost-direction";
+            if (!directed && !native)
+            {
+                // The host issues a contact from the marked lane only. No entity reference is passed to a worker.
+                var mark=origin+new Vector2(name.StartsWith("two") ? 490 :
+                    name is "cost-visual" or "cost-sensor" ? -180 : 160,0);
+                var fix=contacts.Where(c=>Math.Abs(c.Position.X-mark.X)<48 && Math.Abs(c.Position.Y-mark.Y)<90)
+                    .OrderBy(c=>Math.Abs(c.Position.X-mark.X)).FirstOrDefault();
+                if (fix!=default) token=fix.Key;
+                acquired=fix.Source==Source.Thermal;
+            }
             if (name.StartsWith("cost-")) cost.Start();
             var round = name == "reload" ? rounds.Single() :
                 gun.FindProjectile(false) ?? throw new Exception("Unloaded " + name);
             if (name == "mixed") rounds.Single(p => p != round).MaxTargetsToHit = 1;
             log($"CASE {name} actor={actor.ID} weapon={weapon.ID} held={actor.HeldItems.Contains(weapon)} " +
-                $"visual={s.Targets.Length} thermal={acquired} total={round.MaxTargetsToHit} structures={round.MaxStructuresToHit}");
+                $"visual={contacts.Count(c=>c.Source==Source.Vision)} thermal={acquired} total={round.MaxTargetsToHit} structures={round.MaxStructuresToHit}");
             int seq = index + 1;
-            var action = name is "repeat" or "mixed" ? CombatAction.Engage : CombatAction.EngageOnce;
-            double until = s.SimulationTime + 1.8;
+            var action = name is "repeat" or "mixed" ? Attack.Engage : Attack.Once;
             if (native)
                 round.Shoot(actor, actor.SimPosition, actor.SimPosition, 0,
                     actor.AnimController.GetAllPhysicsBodies().ToList(), true);
-            else command = new(name switch
+            else
             {
-                "too-far" => CombatRequest.FireAtPosition(seq, action, actor.WorldPosition + new Vector2(1001,0), until),
-                "diagonal" => CombatRequest.FireDirection(seq, action, new(1, .1f), 320, until),
-                "cost-visual" => new(seq, action, token, until),
-                "cost-sensor" => new CombatRequest(seq, action, token, until) { AllowedSensors = SensorKind.Thermal },
-                "right" or "repeat" or "occupied" or "left" or "cancel" or "cost-direction" =>
-                    CombatRequest.FireDirection(seq, action, new(name == "left" ? -1 : 1, 0), 320, until),
-                "point" or "wall" => CombatRequest.FireAtPosition(seq, action, actor.WorldPosition + new Vector2(320, 0), until),
-                _ => new CombatRequest(seq, action, token, until)
-                    { AllowedSensors = SensorKind.Thermal, AllowPenetration = name != "no-permission" }
-            });
+                var position=actor.WorldPosition;
+                Shot fire=name switch
+                {
+                    "point" or "wall" or "too-far" => new(action,seq,Point:new(position.X+(name=="too-far"?1001:320),position.Y)),
+                    "diagonal" => new(action,seq,Direction:new(1,.1f),Distance:320),
+                    _ when directed => new(action,seq,Direction:new(name=="left"?-1:1,0),Distance:320),
+                    _ when token!=null => new(action,seq,token,acquired && name is not ("no-permission" or "cost-sensor")),
+                    _ => default
+                };
+                policy.Send(new(Movement.Stop,Fire:fire));
+            }
         }
         if (name is "lose" or "broken-goggles" or "cancel" && !charged && gun.CurrentChargeTime > 0)
         {
             charged = true;
-            if (name == "cancel") command = null;
+            if (name == "cancel") policy.Send(default);
             else if (name == "lose") head.Drop(actor);
             else head.Condition = 0;
         }
@@ -175,12 +189,13 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
                 throw new Exception(e.ToString());
             if (e.Status == CombatStatus.Executed) uses++;
             if (e.LastAttemptStep > lastAttempt) { attempts++; lastAttempt = e.LastAttemptStep; }
-            if (e.Status == CombatStatus.Deferred && e.Reason != CombatReason.Conflict) reason = e.Reason;
+            if (e.Status == CombatStatus.Deferred && e.Reason != CombatReason.Conflict ||
+                e.Status == CombatStatus.Ended && e.Reason == CombatReason.SensorLost) reason = e.Reason;
             log($"{name} {e}");
         }
         if (tick == 198)
         {
-            command = null;
+            policy.Send(default);
             if (name.StartsWith("cost-")) cost.Report(name, log);
         }
         if (tick < 213) return false;
@@ -192,11 +207,11 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
         bool ok = uses == (native ? 0 : expected) && spent == expected && guard.Vitality == guardHP &&
             (hit ? loss > 0 : loss == 0) && (expected > 0 || attempts == 0) &&
             (!hit && !native || walls == (name == "two-pass" ? 2 : 1)) &&
-            (token == default || acquired || name is "no-goggles" or "cost-visual" or "cost-sensor") &&
+            (directed || native || acquired || name=="no-goggles" || name=="cost-visual" && token.HasValue) &&
             attempts == (native ? 0 : expected) && !actor.IsKeyDown(InputType.Aim) && !actor.IsKeyDown(InputType.Shoot);
         if (name is "lose" or "broken-goggles")
-            ok &= charged && reason == CombatReason.SensorLost && agent.Observe().Contacts.IsEmpty;
-        if (name == "no-goggles") ok &= !acquired && agent.Observe().Contacts.IsEmpty;
+            ok &= charged && reason == CombatReason.SensorLost && !agent.ObservedContacts.Any(c=>c.Key==token);
+        if (name == "no-goggles") ok &= !acquired && token==null && !agent.ObservedContacts.Any(c=>c.Source==Source.Thermal);
         if (name == "cancel") ok &= charged;
         if (name is "multi" or "physical") ok &= reason == CombatReason.UnknownBallistics;
         if (name == "too-far") ok &= reason == CombatReason.OutOfRange;
@@ -215,15 +230,6 @@ internal sealed class FireTrial : IPolicy<ControlSnapshot, ControlIntent>
         return true;
     }
 
-    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s, CancellationToken ct)
-    {
-        var stop = new Intent(s.Movement.Version, Motion.Stop, default);
-        return ValueTask.FromResult(command is { Request: var request } &&
-            (request.Aim != AimMode.Character || s.Contacts.Any(c => c.Target == request.Target) ||
-             s.Combat.Sequence == request.Sequence)
-            ? new ControlIntent(stop, s.Epoch, Source: CombatSource.Policy, Request: request)
-            : new ControlIntent(stop, s.Epoch));
-    }
 }
 
 // Test process only. Count AAF calls into the native ray helpers, excluding

@@ -7,6 +7,13 @@ using Microsoft.Xna.Framework;
 // Fresh process per repetition. Each case starts with a new binding and reset crew.
 internal sealed class TrialSequence(string mode, Action<string> log)
 {
+#if LOCAL_PROBE
+    PerceptionExamples examples;
+    PerceptionCost cost;
+    PerceptionWorld world;
+#endif
+    PerceptionTrial perception;
+    SafetyTrial safety;
     CustomTrial custom;
     LadderFireTrial ladder;
     int ladderIndex;
@@ -23,11 +30,18 @@ internal sealed class TrialSequence(string mode, Action<string> log)
     int nativeTicks, settling;
     static readonly string[] navigation = ["pure","control","preset","yield","yieldlock","parallel"];
     static readonly string[] boundaries = ["expire","cancel","identity","stun","rebind"];
-    internal static bool Handles(string name) => name is "custom" or "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
+    internal static bool Handles(string name) => name is "safety" or "perceptionexamples" or "perceptionworld" or "perceptiondock" or "perceptioncost" or "perception" or "custom" or "ladder" or "ladderbatch" or "fire" or "station" or "session" or "handoff" or "terrain" or "dock" or "suite" or "melee" or "boundary" or "native" ||
         navigation.Contains(name) || boundaries.Contains(name);
 
     public void Start(AICharacter[] actors, Vector2 origin)
     {
+#if LOCAL_PROBE
+        if (mode=="perceptionexamples") { examples=new(actors,origin,log); return; }
+        if (mode is "perceptionworld" or "perceptiondock") { world=new(mode,actors,origin,log); return; }
+        if (mode=="perceptioncost") { cost=new(actors,origin,log); return; }
+#endif
+        if (mode=="safety") { safety=new(actors,origin,log); return; }
+        if (mode=="perception") { perception=new(actors,origin,log); return; }
         if (mode=="custom") { custom=new(actors,origin,log); return; }
         if (mode=="ladderbatch")
         {
@@ -133,6 +147,13 @@ internal sealed class TrialSequence(string mode, Action<string> log)
 
     public bool Tick()
     {
+#if LOCAL_PROBE
+        if (examples != null) return examples.Tick();
+        if (world != null) return world.Tick();
+        if (cost != null) return cost.Tick();
+#endif
+        if (safety != null) return safety.Tick();
+        if (perception != null) return perception.Tick();
         if (custom != null) return custom.Tick();
         if (ladder != null)
         {
@@ -181,22 +202,19 @@ internal sealed class TrialSequence(string mode, Action<string> log)
 }
 
 // Runs in the isolated editor or on the loopback server. No client-side control in multiplayer.
-internal sealed class ControlTrial(string mode, Action<string> log) : IPolicy<ControlSnapshot, ControlIntent>
+internal sealed class ControlTrial(string mode, Action<string> log)
 {
     private CharacterAgent agent;
     private IAgentHandle handle;
     private AICharacter actor, enemy, other;
-    private CharacterRef first, second;
+    private CharacterRef first;
     private Vector2 origin;
     private double start;
     private bool contact, friendly, injected;
     private double yieldedAt;
     private EventCursor cursor;
-    private double returnedAt;
     private double pausedAt;
     private int releasedCommands;
-    private long sequence;
-    private CombatRequest? once;
 
     // Keep the path fixed when swapping which registered actor is encountered first.
     public void Start(AICharacter[] crew, Vector2 offset)
@@ -239,23 +257,33 @@ internal sealed class ControlTrial(string mode, Action<string> log) : IPolicy<Co
 
     private void Bind()
     {
-        agent = new(actor) { EnableVanillaCombat = true, EnablePolicyCombat = true, YieldToVanillaCombat = mode is "yield" or "yieldlock" };
+        agent = new(actor)
+        {
+            EnableVanillaCombat = true, EnablePolicyCombat = true,
+            YieldToVanillaCombat = mode is "yield" or "yieldlock",
+            Vision = new(1000,360,true,1)
+        };
         if (mode == "preset") agent.SetPath([origin + new Vector2(-60,110),origin + new Vector2(234,110)]);
         else agent.SetGoal(origin + new Vector2(234,110));
-        if (!AgentRuntime.TryBind("ControlTrial",actor,agent,this,new() { ActionLifetime = TimeSpan.FromSeconds(.6) },out handle,out var error))
+        if (start == 0) start = AgentRuntime.Metrics.SimulationTime;
+        bool prime = mode is "once" or "directed" or "swap" or "crossing" or "mixed";
+        if (prime) start += 2;
+        var strategy = new PolicyProbe.ControlScenario(mode,new(origin.X+234,origin.Y+110),start);
+        if (!CharacterPolicies.TryBind("ControlTrial",actor,agent,strategy,
+            new() { ActionLifetime = TimeSpan.FromSeconds(mode=="expire" ? .05 : .6) },out handle,out var error))
             throw new Exception(error.ToString());
-        if (start == 0) start = handle.Context.SimulationTime;
-        first = agent.TrackCharacter(enemy);
-        if (agent.TrackCharacter(enemy) != first) throw new Exception("Unstable identity");
-        if (other != null) second = agent.TrackCharacter(other);
+        if (mode=="identity")
+        {
+            first = agent.TrackCharacter(enemy);
+            if (agent.TrackCharacter(enemy) != first) throw new Exception("Unstable identity");
+        }
         // Keep the prepared kit equipped across the initial asynchronous decision.
         // Only movement is staged here. Attack requests still come from the policy.
-        if (mode is "once" or "directed" or "swap" or "crossing" or "mixed")
+        if (prime)
         {
             initialKnife = actor.HeldItems.FirstOrDefault(i => i.Prefab.Identifier == "divingknife".ToIdentifier());
             // Complete the native-to-framework handoff at rest. Equip cooldown
             // must have expired before starting the timed walk and combat window.
-            start += 2;
             var initial = agent.Observe();
             agent.ApplyAction(new(new(initial.Movement.Version,Motion.Stop,default),initial.Epoch));
             log($"PRIME mode={mode} source=Off");
@@ -306,10 +334,14 @@ internal sealed class ControlTrial(string mode, Action<string> log) : IPolicy<Co
             if (mode == "identity")
             {
                 var previous = first;
+                var before = agent.ObservedContacts;
                 if (!agent.UntrackCharacter(previous)) throw new Exception("Unknown token");
+                var remaining = agent.ObservedContacts;
+                if (remaining.Length != before.Length - 1) throw new Exception("Stale contact after revoke");
                 var current = agent.TrackCharacter(enemy);
+                if (!remaining.SequenceEqual(agent.ObservedContacts)) throw new Exception("Tracking bypassed vision");
                 if (current == previous || agent.UntrackCharacter(previous)) throw new Exception("Reused token");
-                log($"IDENTITY old={previous.Revision} new={current.Revision} id={current.EntityId}");
+                log($"IDENTITY old={previous.Revision} new={current.Revision} id={current.EntityId} contacts={before.Length}->{remaining.Length}");
             }
             if (mode == "rebind")
             {
@@ -329,6 +361,8 @@ internal sealed class ControlTrial(string mode, Action<string> log) : IPolicy<Co
         {
             log($"CONTROL {entry.Value}");
             if (entry.Value.Order != ControlOrder.Return) continue;
+            if (mode=="yieldlock" && entry.Value.Previous.State!=NavigationState.Yielded)
+                throw new Exception("Return did not exercise a yielded controller");
             var current = agent.Observe();
             if (!current.Returned || current.Epoch == entry.Value.Epoch) throw new Exception("Return lock missing");
             // An old command must not displace the acknowledged handoff.
@@ -352,60 +386,5 @@ internal sealed class ControlTrial(string mode, Action<string> log) : IPolicy<Co
         CharacterAgent.Trace = null;
         handle.Dispose();
         return true;
-    }
-
-    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot s, CancellationToken token)
-    {
-        var m = s.Movement;
-        Intent move = new(m.Version,Motion.Navigate,default) { Goal = new(m.Goal,m.Version) };
-        if (mode == "preset") move = move with { Motion = Motion.FollowPath, Goal = null };
-        Intent stop = new(m.Version, Motion.Stop, default);
-        var result = new ControlIntent(move, s.Epoch);
-        double age = s.SimulationTime - start;
-        if (age < 0) return ValueTask.FromResult(new ControlIntent(stop,s.Epoch));
-        if (mode is "yield" or "yieldlock" or "parallel") result = result with { Source = CombatSource.Vanilla };
-        if (mode is "directed" or "swap" && age > .25 && age < 4)
-        {
-            var target = (age < 1.65) != (mode == "swap") || second == default ? first : second;
-            if (s.Targets.Contains(target)) result = result with { Source = CombatSource.Policy,
-                Request = new(++sequence, AdvancedAIFramework.Navigation.CombatAction.Engage, target, start + (age < 1.65 ? 1.65 : 4)) };
-        }
-        if (mode == "crossing" && age > .25 && s.Targets.Contains(first))
-            result = result with { Source = CombatSource.Policy, Request = new(++sequence,
-                AdvancedAIFramework.Navigation.CombatAction.Engage, first, s.SimulationTime + .2) };
-        if (mode is "expire" or "cancel" or "identity" && age > .25 && (mode != "cancel" || age < .55) &&
-            (s.Targets.Contains(first) || once.HasValue))
-        {
-            once ??= new(++sequence, AdvancedAIFramework.Navigation.CombatAction.EngageOnce, first, s.SimulationTime + (mode == "expire" ? .05 : .6));
-            result = result with { Source = CombatSource.Policy, Request = once };
-        }
-        if (mode == "once" && age > .55 && s.Targets.Contains(first))
-        {
-            once ??= new(++sequence, AdvancedAIFramework.Navigation.CombatAction.EngageOnce, first, s.SimulationTime + .6);
-            result = result with { Source = CombatSource.Policy, Request = once };
-        }
-        if (mode == "mixed")
-        {
-            if (age < .35 || age is >= 2.25 and < 4)
-                result = result with { Source = CombatSource.Vanilla };
-            else if (age < 1.65 && s.Targets.Contains(first))
-                result = result with { Source = CombatSource.Policy,
-                    Request = new(++sequence, AdvancedAIFramework.Navigation.CombatAction.Engage, first, start + 1.65) };
-        }
-        if (mode is "control" or "preset" or "yieldlock" or "directed" or "swap" or "mixed")
-        {
-            if (s.Returned)
-            {
-                if (returnedAt == 0) returnedAt = s.SimulationTime;
-                result = s.SimulationTime - returnedAt < .5 ? new(stop,s.Epoch,ControlOrder.Return)
-                    : s.SimulationTime - returnedAt < (mode == "yieldlock" ? 2 : 1) ? new(stop,s.Epoch) : new(move,s.Epoch,ControlOrder.Retake);
-            }
-            else if (s.LastControl.Order != ControlOrder.Retake &&
-                (mode == "yieldlock" ? m.Progress.State == NavigationState.Yielded :
-                    s.Owner == ControlOwner.Framework && (mode is "control" or "preset" && age > 1 || m.Progress.Arrived)))
-                result = new(stop,s.Epoch,ControlOrder.Return) { ReturnCondition = m.Progress.Arrived
-                    ? new(m.Progress.Generation,m.Progress.GoalVersion) : null };
-        }
-        return ValueTask.FromResult(result);
     }
 }

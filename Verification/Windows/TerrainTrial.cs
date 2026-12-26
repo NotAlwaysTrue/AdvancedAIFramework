@@ -1,11 +1,14 @@
 using AdvancedAIFramework.API;
+using AdvancedAIFramework.Contracts;
+using PolicyProbe;
+using Attack = AdvancedAIFramework.Contracts.Attack;
 using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 // Windows only. Commands always go through the public binding and policy path.
-internal sealed class TerrainTrial : IPolicy<ControlSnapshot, ControlIntent>
+internal sealed class TerrainTrial
 {
     private static Submarine prepared;
     public static void PrepareVessel()
@@ -123,7 +126,8 @@ internal sealed class TerrainTrial : IPolicy<ControlSnapshot, ControlIntent>
             actor.AIController.Enabled=true;
             agent=new(actor){EnableVanillaCombat=true,CoordinatePassages=route.Name=="queue"};
             agent.SetGoal(Goal);
-            if(!AgentRuntime.TryBind("Terrain",actor,agent,this,new(),out binding,out var err))
+            var move=new Recorder { Action=new(Movement.Navigate,new(Goal.X,Goal.Y),Fire:new(Attack.Vanilla,0)) };
+            if(!CharacterPolicies.TryBind("Terrain",actor,agent,move,new(),out binding,out var err))
                 throw new Exception("Terrain bind "+err);
             CharacterAgent.Trace=Record;
             if (route.Name=="moving")
@@ -152,10 +156,4 @@ internal sealed class TerrainTrial : IPolicy<ControlSnapshot, ControlIntent>
         return true;
     }
 
-    public ValueTask<ControlIntent> DecideAsync(ControlSnapshot input, CancellationToken token)
-    {
-        var m=input.Movement;
-        return ValueTask.FromResult(new ControlIntent(new(m.Version,Motion.Navigate,default)
-            {Goal=new(m.Goal,m.Version)},input.Epoch,Source:CombatSource.Vanilla));
-    }
 }

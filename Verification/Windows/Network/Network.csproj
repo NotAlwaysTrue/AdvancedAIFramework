@@ -16,8 +16,8 @@
     <Compile Include="../TerrainTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../SessionTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../StationTrial.cs" Condition="'$(Qualification)' != 'true'" />
-    <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/ControlPolicy.cs" Condition="'$(Qualification)' != 'true'" />
-    <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/WalkPolicy.cs" Condition="'$(Qualification)' != 'true'" />
+    <Compile Include="../../../../AdvancedAIFramework.Templates/Verification/HostFixtures/ControlPolicy.cs" Condition="'$(Qualification)' != 'true'" />
+    <Compile Include="../../../../AdvancedAIFramework.Templates/Verification/HostFixtures/WalkPolicy.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../LadderFireTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../FireTrial.cs" Condition="'$(Qualification)' != 'true'" />
     <Compile Include="../CustomTrial.cs" Condition="'$(Qualification)' != 'true'" />
@@ -25,12 +25,12 @@
   </ItemGroup>
   <ItemGroup Condition="'$(Qualification)' == 'true'">
     <Compile Include="../Qualification.cs" />
-    <Compile Include="../SafetyTrial.cs" />
+
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/MasterAgent.cs" />
-    <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/TeamPolicy.cs" />
-    <Compile Include="../../../../AdvancedAIFramework.Templates/CsProjectSource/SharedProject/SharedSource/TeamNavigation.cs" />
+    <Compile Include="../../../../AdvancedAIFramework.Templates/Verification/HostFixtures/MasterAgent.cs" />
+    <Compile Include="../../../../AdvancedAIFramework.Templates/Verification/HostFixtures/TeamPolicy.cs" />
+    <Compile Include="../../../../AdvancedAIFramework.Templates/Verification/HostFixtures/TeamNavigation.cs" />
   </ItemGroup>
   <ItemGroup>
     <AssemblyMetadata Include="GameVersion" Value="1.15.40.0" />
@@ -41,5 +41,12 @@
   </ItemGroup>
   <ItemGroup>
     <Reference Include="AdvancedAIFramework$(BuildTarget)"><HintPath>../../../bin/Windows/$(BuildTarget)/AdvancedAIFramework$(BuildTarget).dll</HintPath></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../SafetyTrial.cs" />
+    <Compile Include="../PerceptionTrial.cs" />
+    <Compile Include="../PerceptionBoundary.cs" />
+    <Reference Include="AdvancedAIFramework.Contracts"><HintPath>../../../bin/Windows/$(BuildTarget)/AdvancedAIFramework.Contracts.dll</HintPath></Reference>
+    <ProjectReference Include="../../../Verification/PolicyProbe/PolicyProbe.csproj" />
   </ItemGroup>
 </Project>

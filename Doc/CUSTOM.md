@@ -1,6 +1,14 @@
 # Character data sources and actions
 
-Use the 2.1.0-preview runtime and matching reference assemblies. The [standalone samples](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/tree/main/Examples/CustomExtensions) demonstrate a device mod, two passive sensors and an independent patrol policy.
+## Device readers in AAF 3
+
+The [examples](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates/tree/main/Examples/CustomExtensions) show a synthetic suit sensor, handheld sonar action and independent patrol. Register an IDeviceReader in a trusted host with DeviceReaders.Register(deviceIdentifier, field, reader). Keep the returned handle and dispose it on unload. Check actual access in CanRead. TryRead must provide a current display value up to 256 characters and reject stale, unpowered or unauthorized data. The framework checks equipment or selection, item condition and registration. Only the resulting Reading reaches a strategy. Provider semantics require review.
+
+Allow-list CustomActionKey on the agent. Choose an Operation from frame.Operations and submit an OperationRequest with a monotonic sequence while stopped. The result contains operation, sequence and success only. A separate authorized reader must deliver any sensor result. Review [the complete migration](PERCEPTION.md).
+
+## Host internals from the previous interface
+
+The following low-level data and executor types remain for host implementations and older white-box tests. The AAF 3 character strategy cannot subscribe to raw sources, return ControlIntent or read CustomDataSnapshot.
 
 ## Subscribe and authorize separately
 

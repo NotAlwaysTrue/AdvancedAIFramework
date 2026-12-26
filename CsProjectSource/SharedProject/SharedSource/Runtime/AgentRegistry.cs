@@ -12,6 +12,7 @@ internal interface IScheduled
 
 internal interface IRuntimeGroup : IAgentGroupHandle, IScheduled
 {
+    bool Restricted { get; }
     void MemberChanged(AgentInstance member);
     void Stop(AgentStopReason reason);
 }
@@ -63,7 +64,7 @@ internal sealed class AgentRegistry
     internal void Configure(RuntimeOptions options)
     {
         CheckThread();
-        if (options is not { MaxConcurrency: > 0, MaxBatchSize: > 0, QueueCapacity: > 0 })
+        if (options is not { MaxConcurrency: > 0, MaxBatchSize: > 0, QueueCapacity: > 0, InferencePrefetch: >= 0 })
             throw new ArgumentOutOfRangeException(nameof(options));
         Queue.Prune();
         if (agents.Count != 0 || groups.Count != 0 || Queue.Running > 0) throw new InvalidOperationException("Runtime busy.");
@@ -91,6 +92,11 @@ internal sealed class AgentRegistry
         handle = null;
         error = RegistrationError();
         if (error != BindError.None) return false;
+        if (typeof(T) == typeof(Navigation.ControlSnapshot) && policy is not Perception.IRestricted)
+        {
+            error = BindError.RestrictedPolicyRequired;
+            return false;
+        }
         if (string.IsNullOrWhiteSpace(owner) || master == null || policy == null || options is not { Valid: true })
             error = BindError.InvalidArgument;
         else if (!attached.Add(master)) error = BindError.AgentOccupied;
@@ -124,6 +130,10 @@ internal sealed class AgentRegistry
         if (error != BindError.None) return false;
         if (string.IsNullOrWhiteSpace(owner) || target is null || target.GetType().IsValueType ||
             agent is null || (policy == null) == (group == null) || options is not { Valid: true }) error = BindError.InvalidArgument;
+        else if ((agent is Navigation.CharacterAgent || target is Barotrauma.Character || typeof(T) == typeof(Navigation.ControlSnapshot))
+            && (agent is not Navigation.CharacterAgent character || !character.IsActor(target) ||
+                enricher != null || !(policy is Perception.IRestricted || group is { Restricted: true })))
+            error = BindError.RestrictedPolicyRequired;
         else if (targets.ContainsKey(target)) error = BindError.TargetOccupied;
         else if (attached.Contains(agent)) error = BindError.AgentOccupied;
         else if (!ValidTarget(target)) error = BindError.InvalidTarget;
@@ -131,6 +141,7 @@ internal sealed class AgentRegistry
         {
             var context = new AgentContext(++nextId, owner, round)
                 { SimulationTime = Time, SimulationStep = Step, GroupId = group?.Id };
+            if (agent is Navigation.CharacterAgent controlled) controlled.Restricted = true;
             var entry = new AgentInstance<T,A>(this, target, context, agent, policy, options, enricher, group);
             targets.Add(target, entry);
             attached.Add(agent);

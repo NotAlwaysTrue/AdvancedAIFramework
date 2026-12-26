@@ -1,5 +1,45 @@
-param([ValidateSet('controllerreset','custom','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy)
+param([ValidateSet('perceptionexamples','perceptionworld','perceptiondock','perceptioncost','perception','controllerreset','custom','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy,[ValidateSet('quick','long','dense','team','barrage','panels','giant','combined','surge')][string]$Cost='quick',
+ [ValidateRange(60,18000)][int]$CostSteps=1200,[ValidateRange(60,3600)][int]$CostWarmup=300,
+ [ValidateRange(1,5)][int]$CostRepeats=3,[switch]$CostProfile,[switch]$CostTrace,[switch]$CostItems,
+ [ValidateSet('On','Native','Fixed')][string]$CostCompare,[switch]$CostScheduling,[switch]$CostWait,[switch]$CostPair,[ValidateRange(0,2)][int]$CostPriorityMatrix=0,[ValidateRange(1,32)][int]$CostPolicies=1,[ValidateRange(0,32)][int]$CostConcurrency=0,
+ [ValidateRange(0,5000000)][int]$CostWork=0,[ValidateRange(0,32)][int]$CostPrefetch=0,[switch]$CostCompareRays,[switch]$CostCompareTargets,[switch]$CostCycleAll,[switch]$CostVerifyRays,[ValidateRange(0,4)][int]$CostBoxes=4)
 $ErrorActionPreference='Stop'
+if ($Mode -eq 'perceptioncost' -and $Cost -eq 'surge' -and $CostSteps -lt 240) {
+ throw 'Surge needs at least 240 steps to verify power loss and recovery.'
+}
+if ($CostCompare -and (!$CostScheduling -or $CostWait -or $CostItems -or $CostCycleAll -or $CostCompareRays -or $CostCompareTargets -or $Legacy -or $CostPriorityMatrix -or $CostPair -or $Pfo -or $CostWork -or $CostPolicies -ne 1 -or $CostConcurrency -or $CostPrefetch -or $CostBoxes -ne 4)) {
+ throw 'Use the comparison probe with default surge scheduling settings.'
+}
+if ($CostWait -and !$CostScheduling) { throw 'CostWait requires CostScheduling.' }
+if ($CostScheduling) {
+ if ($CostPriorityMatrix -and ($CostPair -or $CostPolicies -ne 12 -or $CostConcurrency -or $CostPrefetch -or !$CostWork -or $CostSteps%2160 -or $CostWarmup%360)) {
+  throw 'Priority matrix needs 12 policies, positive work, 2160-step cycles, warmup in multiples of 360 and no other scheduling overrides.'
+ }
+ if ($CostPair -and ($CostConcurrency -lt 1 -or $CostConcurrency -ge $CostPolicies -or !$CostWork -or $CostWarmup%60)) {
+  throw 'CostPair requires a positive limit below the policy count, positive work and warmup divisible by 60.'
+ }
+ if ($Mode -ne 'perceptioncost' -or !$CostTrace -or $Cost -ne 'surge' -or $CostRepeats -ne 1 -or $CostSteps%240 -ne 0 -or $CostWarmup%12 -ne 0) {
+  throw 'Use surge with -CostProfile -CostTrace -CostRepeats 1, steps divisible by 240 and warmup divisible by 12.'
+ }
+} elseif ($CostPriorityMatrix -or $CostPair -or $CostPolicies -ne 1 -or $CostConcurrency -or $CostWork -or $CostPrefetch) { throw 'Worker controls require -CostScheduling.' }
+if ($CostItems -and !$CostProfile) { throw 'Item sampling requires -CostProfile.' }
+if ($CostTrace) {
+ if (!$CostProfile -or $CostWarmup -lt 300) { throw 'Tracing requires -CostProfile and at least 300 warm-up steps.' }
+ $collector="$PSScriptRoot/Trace/bin/Release/net8.0-windows/SimTrace.exe"
+ if (!(Test-Path -LiteralPath $collector)) { throw 'Build the isolated Trace project first.' }
+}
+if ($CostCycleAll -and ($Mode -ne 'perceptioncost' -or $Cost -ne 'surge')) { throw 'Use -CostCycleAll with surge.' }
+if ($CostCompareTargets -and $CostCompareRays) { throw 'Choose a single ray comparison.' }
+if (($CostCompareTargets -or $CostCompareRays) -and (!$CostProfile -or $CostSteps % 48 -ne 0)) {
+ throw 'Paired ray timing requires -CostProfile and a multiple of 48 measured steps.'
+}
+if ($CostProfile -and $CostVerifyRays) { throw 'Time and verify rays in separate runs.' }
+if (($CostProfile -or $CostVerifyRays) -and ($Mode -ne 'perceptioncost' -or $Cost -notin 'barrage','panels','giant','combined','surge')) {
+ throw 'Ray checks and detailed profiling require a perception stress mode.'
+}
+if ($CostBoxes -ne 4 -and (!$CostProfile -or $Cost -notin 'giant','combined','surge')) {
+ throw 'Box controls require a profiled large-map run.'
+}
 $game=(Resolve-Path "$PSScriptRoot/Game").Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 $exe=Join-Path $game Barotrauma.exe
@@ -8,6 +48,8 @@ $tag="$Mode-$(Get-Date -Format yyyyMMdd-HHmmss)"
 $mods=Join-Path $game LocalMods
 $probe="$mods/CombatTrial"
 $names=@('AdvancedAIFramework')
+if ($CostCompare -in 'Native','Fixed') { $names=@() }
+if ($Mode -eq 'perception') { $names += 'AdvancedAIFramework.Templates' }
 if ($Mode -eq 'vce') { $names=@('Vanilla_Components_Expanded')+$names }
 if($Pfo){$names=@('PathFindingOverhaul')+$names}
 if ($Legacy) {
@@ -32,7 +74,8 @@ foreach($name in $names){
   Copy-Item "$base/Content/Texts/English.xml" "$mods/$name/Content/Texts" -Force
  }
 }
-if ($Mode -eq 'custom') {
+if ($Mode -in 'custom','perceptionexamples') {
+ if ($Mode -eq 'perceptionexamples' -and $Examples -eq 'None') { throw 'Choose First, Last or Absent' }
  Set-Content "$game/custom-examples.txt" $Examples
  if ($Examples -ne 'None') {
   $extra = switch ($Examples) {
@@ -53,18 +96,42 @@ if ($Mode -eq 'custom') {
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"
 Copy-Item "$root/../AAF-PFO-NavLab/*" "$mods/AAF-PFO-NavLab" -Force
+if ($Mode -in 'perceptiondock','dock') {
+ $fixture="$PSScriptRoot/$tag.sub"
+ python "$PSScriptRoot/DockFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" $fixture
+ if ($LASTEXITCODE) { throw 'Unable to stage docking ports' }
+ Copy-Item -LiteralPath $fixture -Destination "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub" -Force
+}
+if ($Mode -eq 'perceptioncost' -and $Cost -in 'giant','combined','surge') {
+ python "$PSScriptRoot/StressFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub" $CostBoxes
+ if ($LASTEXITCODE) { throw 'Unable to stage large map' }
+}
+if ($Mode -eq 'perceptionworld') {
+ python "$PSScriptRoot/PerceptionFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
+ if ($LASTEXITCODE) { throw 'Unable to stage window' }
+}
 if ($Mode -in 'fire','ladder','ladderbatch') {
  python "$PSScriptRoot/FireFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
  if ($LASTEXITCODE) { throw 'Unable to stage fire lanes' }
 }
-Copy-Item "$PSScriptRoot/Probe/bin/Client/CombatTrialClient.dll" $probe -Force
+if ($CostCompare) {
+ $variant=($CostCompare -eq 'On').ToString().ToLowerInvariant()
+ Copy-Item "$PSScriptRoot/Comparison/bin/$variant/CombatTrialClient.dll" $probe -Force
+ Set-Content "$game/compare.txt" $CostCompare -Encoding ascii
+} else { Copy-Item "$PSScriptRoot/Probe/bin/Client/CombatTrialClient.dll" $probe -Force }
 $null=New-Item -ItemType Directory -Force "$mods/TestLog"
 Copy-Item "$PSScriptRoot/Diagnostics/bin/Client/TestLogClient.dll" "$mods/TestLog" -Force
 Set-Content "$mods/TestLog/filelist.xml" '<ContentPackage name="TestLog"><PluginInfo file="%ModDir%/PluginInfo.xml" /></ContentPackage>'
 Set-Content "$mods/TestLog/PluginInfo.xml" '<PluginInfos><MainAssemblyInfo assemblypath="%ModDir%/TestLogClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
 $names=@('TestLog')+$names
+if($CostCompare -in 'Native','Fixed') {
+ Set-Content "$probe/filelist.xml" '<ContentPackage name="CombatTrial"><PluginInfo file="%ModDir%/PluginInfo.xml" /></ContentPackage>'
+ Set-Content "$probe/PluginInfo.xml" '<PluginInfos><MainAssemblyInfo assemblypath="%ModDir%/CombatTrialClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
+} else {
 Set-Content "$probe/filelist.xml" '<ContentPackage name="CombatTrial"><Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" /><PluginInfo file="%ModDir%/PluginInfo.xml" /></ContentPackage>'
-Set-Content "$probe/PluginInfo.xml" '<PluginInfos><MainAssemblyInfo assemblypath="%ModDir%/CombatTrialClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
+Copy-Item "$PSScriptRoot/Probe/bin/Client/PolicyProbe.dll" $probe -Force
+Set-Content "$probe/PluginInfo.xml" '<PluginInfos><ExtraAssemblyInfo assemblypath="%ModDir%/PolicyProbe.dll" platforms="Windows" targets="Client" /><MainAssemblyInfo assemblypath="%ModDir%/CombatTrialClient.dll" platforms="Windows" targets="Client" /></PluginInfos>'
+}
 [xml]$config=Get-Content "$game/config_player.xml" -Raw
 $list=$config.SelectSingleNode('/config/contentpackages/regularpackages')
 $list.RemoveAll()
@@ -90,11 +157,23 @@ foreach($name in ($names+@('CombatTrial'))){
 }
 $approval.Save("$game/Data/approvedassemblies.xml")
 Set-Content "$game/mode.txt" $Mode -Encoding ascii
+if ($Mode -eq 'perceptioncost') { Set-Content "$game/perceptioncost.txt" "$Cost $tag $CostWarmup $CostSteps $CostRepeats $([int]$CostProfile.IsPresent) $CostBoxes $([int]$CostVerifyRays.IsPresent) $([int]$CostCompareRays.IsPresent) $([int]$CostCompareTargets.IsPresent) $([int]$CostCycleAll.IsPresent) $([int]$CostTrace.IsPresent) $([int]$CostItems.IsPresent) $([int]$CostScheduling.IsPresent) $CostPolicies $CostConcurrency $CostWork $CostPrefetch $([int]$CostPair.IsPresent) $CostPriorityMatrix" -Encoding ascii }
 $log="$game/trial.log"
 Set-Content $log "RUN $tag Pfo=$Pfo Legacy=$Legacy" -Encoding ascii
+if ($Mode -eq 'perceptioncost') {
+ $binary=if ($CostCompare -in 'Native','Fixed') { 'unloaded' } else {
+  (Get-FileHash -Algorithm SHA256 -LiteralPath "$mods/AdvancedAIFramework/bin/Windows/Client/AdvancedAIFrameworkClient.dll").Hash
+ }
+ $fixture=(Get-FileHash -Algorithm SHA256 -LiteralPath "$probe/CombatTrialClient.dll").Hash
+ Add-Content $log "BUILD framework=$binary probe=$fixture" -Encoding ascii
+}
 $proc=Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory $game -ArgumentList '-skipintro' -PassThru -RedirectStandardOutput "$PSScriptRoot/$tag-out.log" -RedirectStandardError "$PSScriptRoot/$tag-err.log"
-$end=(Get-Date).AddSeconds(265)
+$end=(Get-Date).AddSeconds($(if ($Mode -eq 'perceptioncost') { [Math]::Max(1000,120+($CostSteps+$CostWarmup)*$CostRepeats/20) } else { 265 }))
+$capture=$null
 try{
+ if ($CostTrace) {
+  $capture=Start-Process -WindowStyle Hidden -FilePath $collector -WorkingDirectory $PSScriptRoot -ArgumentList @($proc.Id,$tag,[int]$CostItems.IsPresent,[int]$CostScheduling.IsPresent,[int]$CostWait.IsPresent) -PassThru -RedirectStandardOutput "$PSScriptRoot/$tag-capture.log" -RedirectStandardError "$PSScriptRoot/$tag-capture-err.log"
+ }
  do{
  Start-Sleep -Seconds 1
  $proc.Refresh()
@@ -104,6 +183,9 @@ try{
 }finally{
  if(!$proc.HasExited){Stop-Process -InputObject $proc; $proc.WaitForExit()}
  Copy-Item $log "$PSScriptRoot/$tag.log"
+ if ($capture -and (!$capture.WaitForExit(30000) -or $capture.ExitCode -ne 0)) {
+  throw "Trace incomplete. Check $tag-capture.log and $tag-capture-err.log"
+ }
 }
 Get-Content $log -Tail 6
 if(!(Select-String -LiteralPath $log -Pattern '^DONE' -Quiet)){Get-Content "$PSScriptRoot/$tag-out.log" -Tail 18;throw "Trial $tag failed"}

@@ -7,6 +7,8 @@ namespace AdvancedAIFramework.Scheduling;
 internal abstract class Request(object policy, long sequence, double expires, TimeSpan timeout)
 {
     internal readonly object Policy = policy;
+    // Individual and team adapters can share one stateful strategy.
+    internal readonly object PolicyIdentity = (policy as Perception.IRestricted)?.PolicyIdentity ?? policy;
     internal long Sequence { get; private set; } = sequence;
     internal double Expires { get; private set; } = expires;
     internal readonly TimeSpan Timeout = timeout;
@@ -14,7 +16,7 @@ internal abstract class Request(object policy, long sequence, double expires, Ti
 
     internal void Restart(long next, double deadline)
     {
-        Debug.Assert(Work == null && !Cancelled && !Batchable);
+        Debug.Assert(Work == null && !Cancelled);
         Sequence = next;
         Expires = deadline;
         Created = Stopwatch.GetTimestamp();
@@ -95,17 +97,56 @@ internal sealed class Work
     }
     internal bool TimedOut => Duration >= timeout;
 
-    internal Work(TimeSpan timeout, Func<CancellationToken, Task> operation, Request[]? group = null)
+    internal Work(TimeSpan timeout, Func<CancellationToken, Task> operation, Request[]? group = null,
+        SemaphoreSlim? permits = null, bool lowerPriority = false)
     {
         this.timeout = timeout;
         this.group = group;
-        Completion = group == null ? Run(operation) : Task.Run(() => Run(operation));
+        Completion = group == null ? Run(operation) :
+            permits == null ? Task.Run(() => Run(operation, lowerPriority)) : RunLimited(operation, permits, lowerPriority);
         _ = Watch();
     }
 
-    private async Task Run(Func<CancellationToken, Task> operation)
+    // Reserve a permit before queueing CPU work. Never execute inference inline
+    // on the simulation thread, even if WaitAsync completes synchronously.
+    private async Task RunLimited(Func<CancellationToken, Task> operation, SemaphoreSlim permits, bool lowerPriority)
     {
-        try { await operation(source.Token).ConfigureAwait(false); }
+        try
+        {
+            await permits.WaitAsync(source.Token).ConfigureAwait(false);
+            try
+            {
+                source.Token.ThrowIfCancellationRequested();
+                await Task.Run(() => Run(operation, lowerPriority)).ConfigureAwait(false);
+            }
+            finally { permits.Release(); }
+        }
+        catch (Exception ex)
+        {
+            Error = ex;
+            Volatile.Write(ref finished, Stopwatch.GetTimestamp());
+        }
+    }
+
+    // Do not keep a pooled thread at a different priority across an await.
+    // Only the synchronous entry into the policy runs in this scope.
+    private Task InvokeBelowNormal(Func<CancellationToken, Task> operation)
+    {
+        var worker = Thread.CurrentThread;
+        if (worker.Priority != ThreadPriority.Normal) return operation(source.Token);
+        worker.Priority = ThreadPriority.BelowNormal;
+        try { return operation(source.Token); }
+        finally { worker.Priority = ThreadPriority.Normal; }
+    }
+
+    private async Task Run(Func<CancellationToken, Task> operation, bool lowerPriority = false)
+    {
+        try
+        {
+            var pending = lowerPriority && OperatingSystem.IsWindows()
+                ? InvokeBelowNormal(operation) : operation(source.Token);
+            await pending.ConfigureAwait(false);
+        }
         catch (Exception ex) { Error = ex; }
         finally { Volatile.Write(ref finished, Stopwatch.GetTimestamp()); }
     }
@@ -120,6 +161,9 @@ internal sealed class Work
 
     internal void CancelIfEmpty()
     {
+        // After completion each agent can reuse its own request independently.
+        // A late cancellation from a sibling must never inspect the next batch.
+        if (Completion.IsCompleted) return;
         if (group == null || group.All(r => r.Cancelled)) Cancel();
     }
 
@@ -141,7 +185,18 @@ internal sealed class InferenceQueue
 {
     private readonly List<Request> waiting = new();
     private readonly Dictionary<object, Work> running = new(ReferenceEqualityComparer.Instance);
-    internal RuntimeOptions Options = new();
+    private RuntimeOptions options = new();
+    private SemaphoreSlim? permits;
+    internal RuntimeOptions Options
+    {
+        get => options;
+        set
+        {
+            // Configure is only allowed after the last admitted work has exited.
+            permits = value.InferencePrefetch == 0 ? null : new(value.MaxConcurrency, value.MaxConcurrency);
+            options = value;
+        }
+    }
     internal long Batches, Full;
     internal int Waiting => waiting.Count;
     internal int Running => running.Count;
@@ -167,9 +222,12 @@ internal sealed class InferenceQueue
     internal void Dispatch()
     {
         Prune();
-        while (running.Count < Options.MaxConcurrency)
+        // Each admitted identity stays exclusive until completion, including
+        // cancellation and the time spent awaiting a permit.
+        long limit = (long)Options.MaxConcurrency + Options.InferencePrefetch;
+        while (running.Count < limit)
         {
-            int next = waiting.FindIndex(r => !running.ContainsKey(r.Policy));
+            int next = waiting.FindIndex(r => !running.ContainsKey(r.PolicyIdentity));
             if (next < 0) break;
             var head = waiting[next];
             waiting.RemoveAt(next);
@@ -190,8 +248,8 @@ internal sealed class InferenceQueue
                 Batches++;
             }
             var batch = group.ToArray();
-            var work = new Work(head.Timeout, token => head.Infer(batch, token), batch);
-            running.Add(head.Policy, work);
+            var work = new Work(head.Timeout, token => head.Infer(batch, token), batch, permits, Options.LowerInferencePriority);
+            running.Add(head.PolicyIdentity, work);
             foreach (var member in group) member.Work = work;
         }
     }

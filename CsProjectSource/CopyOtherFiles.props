@@ -1,6 +1,7 @@
 <Project>
   <Target Name="CopyOtherFiles" AfterTargets="Build">
     <ItemGroup>
+      <Files Include="AdvancedAIFramework.Contracts.dll" />
       <!-- 
       Add any files you need copied from the output folder
       <Files Include="MyLibrary.dll" />

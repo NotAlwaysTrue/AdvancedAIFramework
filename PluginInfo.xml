@@ -1,11 +1,17 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <PluginInfos notsyncedinmultiplayer="false" >
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Windows/Server/AdvancedAIFramework.Contracts.dll" platforms="Windows" targets="Server" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Server/AdvancedAIFrameworkServer.dll" platforms="Windows" targets="Server" />
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Windows/Client/AdvancedAIFramework.Contracts.dll" platforms="Windows" targets="Client" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Windows/Client/AdvancedAIFrameworkClient.dll" platforms="Windows" targets="Client" />
 
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Linux/Server/AdvancedAIFramework.Contracts.dll" platforms="Linux" targets="Server" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Linux/Server/AdvancedAIFrameworkServer.dll" platforms="Linux" targets="Server" />
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Linux/Client/AdvancedAIFramework.Contracts.dll" platforms="Linux" targets="Client" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Linux/Client/AdvancedAIFrameworkClient.dll" platforms="Linux" targets="Client" />
 
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Mac/Server/AdvancedAIFramework.Contracts.dll" platforms="Mac" targets="Server" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Mac/Server/AdvancedAIFrameworkServer.dll" platforms="Mac" targets="Server" />
+  <ExtraAssemblyInfo assemblypath="%ModDir%/bin/Mac/Client/AdvancedAIFramework.Contracts.dll" platforms="Mac" targets="Client" />
   <MainAssemblyInfo assemblypath="%ModDir%/bin/Mac/Client/AdvancedAIFrameworkClient.dll" platforms="Mac" targets="Client" />
 </PluginInfos>

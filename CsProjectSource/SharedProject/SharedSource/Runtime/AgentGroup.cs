@@ -6,6 +6,7 @@ namespace AdvancedAIFramework.Runtime;
 
 internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHandle<T, A>
 {
+    bool IRuntimeGroup.Restricted => policy is Perception.IRestricted;
     private readonly AgentRegistry registry;
     private readonly IGroupAgent<G, T, A> master;
     private readonly IGroupPolicy<G, T, A> policy;
@@ -228,6 +229,8 @@ internal sealed partial class AgentGroup<G, T, A> : IRuntimeGroup, IAgentGroupHa
             foreach (var member in bound ??= members.ToArray())
             {
                 member.Refresh();
+                if (Running && member.State == AgentState.Running && member.Agent is Navigation.CharacterAgent c && c.Restricted)
+                    c.SamplePerception();
                 if (activeActions == null || member.State != AgentState.Running ||
                     !activeActions.TryGetValue(member.Key,out var action) ||
                     member.Agent is not IGroupActionValidator<A> || member.CanExecute(action, published: true)) continue;

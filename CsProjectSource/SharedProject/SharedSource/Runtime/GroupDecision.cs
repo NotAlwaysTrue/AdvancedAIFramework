@@ -62,7 +62,11 @@ internal sealed partial class AgentGroup<G, T, A>
                 budget--;
             }
         }
-        request.Snapshot = new(frame, global, observations.MoveToImmutable());
+        request.Snapshot = new(frame, global, observations.MoveToImmutable())
+        {
+            Orders = policy is Perception.IRestricted && global is ITeamOrders orders
+                ? Perception.FrozenOrders.Capture(orders) : null
+        };
         var elapsed = Stopwatch.GetElapsedTime(request.Created);
         if (elapsed >= timing.ObservationTimeout)
         {

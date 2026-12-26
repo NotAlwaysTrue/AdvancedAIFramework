@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>AdvancedAIFramework.ReferenceAssemblies</PackageId>
-    <PackageVersion>2.1.0-preview</PackageVersion>
+    <PackageVersion>3.0.0-preview.1</PackageVersion>
     <PackageOutputPath>../bin/Packages</PackageOutputPath>
     <Authors>NotAlwaysTrue</Authors>
     <Description>Barotrauma compile-time references for AdvancedAIFramework on Windows, Linux and macOS. Install the runtime mod separately.</Description>
@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <None Include="../LICENSE" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../CsProjectSource/Contracts/AdvancedAIFramework.Contracts.csproj" />
     <ModPlatform Include="Windows;Linux;Mac" />
     <ProjectReference Include="@(ModPlatform->'../CsProjectSource/ClientProject/%(Identity)Client.csproj');@(ModPlatform->'../CsProjectSource/ServerProject/%(Identity)Server.csproj')"
                       ReferenceOutputAssembly="false" PrivateAssets="all" />

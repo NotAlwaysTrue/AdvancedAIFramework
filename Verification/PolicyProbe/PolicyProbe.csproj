@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AafPolicyProject>true</AafPolicyProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../CsProjectSource/Contracts/AdvancedAIFramework.Contracts.csproj" /></ItemGroup>
+  <Import Project="../../CsProjectSource/Contracts/AdvancedAIFramework.Contracts.targets" />
+</Project>

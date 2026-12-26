@@ -98,7 +98,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     {
         mode=File.ReadAllText("mode.txt").Trim();
 #if !QUALIFICATION
-        if(mode=="dock")
+        if(mode is "dock" or "perceptiondock")
             patch.Patch(AccessTools.Method(typeof(SubEditorScreen),"TestSubmarine"),
                 postfix:new HarmonyMethod(typeof(TerrainTrial),nameof(TerrainTrial.PrepareVessel)){priority=Priority.First});
 #endif
@@ -141,7 +141,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
             {
                 if(GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
                 if(weapons?.Tick() ?? control.Tick()) stage=-1;
-                else if(time>190) throw new Exception("Simulation stalled");
+                else if(time>(mode=="perceptioncost"?2100:190)) throw new Exception("Simulation stalled");
                 return;
             }
             if(stage==0 && Screen.Selected==GameMain.MainMenuScreen && time>1)

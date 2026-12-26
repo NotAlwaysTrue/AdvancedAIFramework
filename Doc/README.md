@@ -1,5 +1,7 @@
 # AdvancedAIFramework
 
+**AAF 3** uses [isolated character policies](PERCEPTION.md). Keep Barotrauma and host references outside the strategy project. The generic demo below covers non-character targets.
+
 AdvancedAIFramework (AAF) runs agents in Barotrauma using C#, .NET 8 and [BaroPlugin](https://github.com/NotAlwaysTrue/BaroPlugin/tree/e10e489b8991b565e7ce47877abc2c54ebfcd0ca). Decisions run in the local simulation in single player and on the server in multiplayer. AAF starts with no agents and leaves characters under their existing controllers. Your mod supplies policy and training logic. It can use AAF character control and built-in navigation.
 
 - [Public interfaces](../CsProjectSource/SharedProject/SharedSource/API/Contracts.cs) and [runtime API](../CsProjectSource/SharedProject/SharedSource/API/AgentRuntime.cs)
@@ -19,12 +21,12 @@ The build generates `PluginInfo.xml` and deploys the assemblies to `bin/Windows/
 
 ### Create a standalone mod
 
-The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[2.1.0-preview]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
+The [template repository](https://github.com/NotAlwaysTrue/AdvancedAIFramework.Templates) is a buildable BaroPlugin mod. For the CharacterAgent preview, set `AdvancedAIFramework.ReferenceAssemblies` to `[3.0.0-preview.1]` in the generated project's `CsProjectSource/References.props` before building. The following commands build the matching package locally. Use a fresh NuGet package directory if you rebuild the same version.
 
 To generate a separate project with a custom namespace, clone the template next to AAF. From the AAF directory, run the following commands.
 
 ```powershell
-dotnet pack NuGet/AdvancedAIFramework.ReferenceAssemblies.csproj -c Release -o bin/Packages
+& ./NuGet/Pack.ps1
 $feed = (Resolve-Path bin/Packages).Path
 Set-Location ..
 dotnet new install ./AdvancedAIFramework.Templates
@@ -49,7 +51,7 @@ Add the package to the `ItemGroup` in `CsProjectSource/References.props`. Its MS
 
 ```xml
 <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies"
-                  Version="[2.1.0-preview]" PrivateAssets="all" />
+                  Version="[3.0.0-preview.1]" PrivateAssets="all" />
 ```
 
 The following example passes an integer snapshot to a policy. Compile it into your mod and call `Demo.Bind` on the simulation thread after a round starts. Check the binding with `aaf_list`. Call `AgentRuntime.UnbindOwner("ExampleAI")` when your mod unloads.
@@ -94,9 +96,9 @@ sealed class Demo : IAgent<int, int>
 
 ### Centralized decisions
 
-Use `AgentRuntime.TryCreateGroup` when the policy needs a complete team snapshot or must assign a resource to one member. The master collects shared state. Every member keeps its own target, binding ID and episode. AAF joins the required inputs from one simulation step, schedules one policy call and validates the entire plan before delivering any actions. All members switch to the new plan before the first simulation callback.
+For generic agents use `AgentRuntime.TryCreateGroup` when the policy needs a complete team snapshot or must assign a resource to one member. The master collects shared state. Every member keeps its own target, binding ID and episode. AAF joins the required inputs from one simulation step, schedules one policy call and validates the entire plan before delivering any actions. All members switch to the new plan before the first simulation callback.
 
-AAF supports `Centralized` and `RequireAll`. Each group uses one queue position regardless of `MaxBatchSize`. See the [group guide](GROUPS.md) for registration, timing limits and plan validation. The template adds `mycrew_team <horizontalDistance> <botId> <botId> ...` for a fixed station. It also accepts `point <worldX> <worldY>`, `item <itemId>` and `status <groupId>`.
+AAF supports `Centralized` and `RequireAll`. Each group uses one queue position regardless of `MaxBatchSize`. See the [group guide](GROUPS.md) for registration, timing limits and plan validation. The template adds `mycrew_team <horizontalDistance> <botId> <botId> ...` for a fixed station. It also accepts `point <worldX> <worldY>` and `status <groupId>`.
 
 ### Scheduling and resource limits
 
@@ -108,20 +110,21 @@ AAF supports `Centralized` and `RequireAll`. Each group uses one queue position 
 | FailureThreshold | 3 | Stops only the agent that reaches this many consecutive failures. |
 | QueueCapacity | 256 | Limits waiting requests. A full queue skips requests and rotates admission order. |
 | MaxConcurrency | max(1, logical CPU count / 2) | Limits simultaneous policy calls. |
+| InferencePrefetch | 0 | Admits additional independent batches for background handoff. Zero keeps admission on simulation ticks. |
+| LowerInferencePriority | false | On Windows, runs the synchronous part of inference at BelowNormal when the worker starts at Normal priority. Restores the original priority before awaiting a result. |
 | MaxBatchSize | 32 | Limits the number of requests per batch for one policy. |
 
 Set timing and failure limits with `AgentOptions` or `GroupOptions`. Change global limits with `AgentRuntime.Configure(new RuntimeOptions { ... })` when there are no bindings, groups or running tasks.
+
+For CPU-heavy policies, profile a smaller `MaxConcurrency` to reduce competition with simulation. If independent batches wait for the next simulation tick even after a worker becomes available, try `InferencePrefetch`. For example, a limit of 3 with 9 extra batches lets up to 12 independent batches share 3 permits. `RuntimeMetrics.Running` counts admitted batches, including those waiting for a permit. The inference timeout starts at admission. Prefetch can increase the amount of work dispatched in one tick and has no benefit for a single shared policy.
+
+Try `LowerInferencePriority` only after profiling CPU-heavy policies. A worker can still wake at normal priority before entering the policy. Asynchronous continuations, GPU work, and threads started by a model have their own scheduling behavior. Compare simulation readiness, update P99, and time to the last result under the same workload. Lower priority can delay results under contention.
 
 Each agent can have one decision in flight. When one member leaves a batch, AAF discards its result. The shared call is cancelled when all members leave or the batch times out. A task that ignores cancellation keeps its slot and exclusive access to the policy until it exits. Honor cancellation tokens to keep slots available. The game thread continues without waiting for those tasks. Keep synchronous callbacks short.
 
 ### Navigation and character control
 
-Use [CharacterAgent](../CsProjectSource/SharedProject/SharedSource/Navigation/CharacterAgent.cs) with a policy returning the [navigation contracts](../CsProjectSource/SharedProject/SharedSource/Navigation/Contracts.cs) in `AdvancedAIFramework.Navigation`. Interior points follow [moving and docked submarines](NAVIGATION.md#moving-and-docked-submarines). Every generated mod uses the same AAF registry and input hooks.
-
-- **Basic movement** uses `Motion.Walk`, `Swim`, `Climb`, `Drop` or `Stop`. Register original item references with `TrackItem` before targeting their IDs. Increment `Sequence` for each separate one-shot interaction.
-- **Supplied paths** accept points via `SetPath` and `Motion.FollowPath`. For doors and ladders, call `SetRoute`, track each operation object and passage, and return `Motion.FollowRoute` with a goal. Leave `AllowReplan` disabled for fully manual execution. These actions work without a navigation service.
-- **Live routes** use `Motion.Navigate` with a fixed `NavigationGoal`, station and reservation version. For an item, track the original item before binding and include its ID in the goal. Renewing the same task retains the route and pending request. AAF selects the built-in waypoint service or a registered provider. See [route queries and custom interpreters](NAVIGATION.md) and the [optional adapter guide](COMPAT.md).
-- **Control lifecycle** starts when the first valid action reaches its simulation step. During that step only the owning generation can handle input and replace the controller call. The binding itself permits normal AI updates. Read `Progress` on the simulation thread or `ControlSnapshot.Movement.Progress` in the policy. To withdraw a task, stop issuing its intent and call `Cancel(progress.Generation)`. Release the binding to return control permanently. Set `CharacterAgent.Trace` for per-step diagnostics and clear the callback when unloading.
+Use [CharacterPolicies](PERCEPTION.md) to register a host CharacterAgent and isolated policy. A strategy can request Walk, FollowPath, Stop or Navigate and observe Self.Arrived. The host binds preset routes and uses the configured navigation service. Keep progress, path queries, inventory selection, private task failure details and resource diagnostics inside the host.
 
 ### Diagnostics
 

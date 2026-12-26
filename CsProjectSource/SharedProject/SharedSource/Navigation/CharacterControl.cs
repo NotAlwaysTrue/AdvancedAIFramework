@@ -50,7 +50,11 @@ public sealed partial class CharacterAgent
 
     void IEpisodeAgent.OnEpisodeStarted() => RefreshScope();
     void IEpisodeAgent.OnEpisodeReset() => RefreshScope();
-    void IEpisodeAgent.OnEpisodeEnded() => ResetControl();
+    void IEpisodeAgent.OnEpisodeEnded()
+    {
+        if (Restricted && scope.Episode != context.EpisodeId) RefreshScope();
+        else ResetControl();
+    }
 
     private void RequireBinding()
     {
@@ -77,8 +81,10 @@ public sealed partial class CharacterAgent
     public bool UntrackCharacter(CharacterRef value)
     {
         RequireBinding();
-        return characters.TryGetValue(value.EntityId, out var entry) && entry.Token == value &&
-            characters.Remove(value.EntityId);
+        if (!characters.TryGetValue(value.EntityId, out var entry) || entry.Token != value) return false;
+        characters.Remove(value.EntityId);
+        if (Restricted) RetireContact(entry.Entity, value);
+        return true;
     }
 
     private Character? Resolve(CharacterRef value) =>
@@ -130,7 +136,7 @@ public sealed partial class CharacterAgent
         bool capture = observedDecision != context.DecisionId;
         var snapshot = ObserveMovement();
         RefreshTargets();
-        if (capture) observedContacts = contacts;
+        if (!Restricted && capture) observedContacts = contacts;
         var caps = ControlCapabilities.Return;
         if (controller is HumanAIController)
         {
@@ -168,6 +174,7 @@ public sealed partial class CharacterAgent
         if (request.Action == CombatAction.Resupply && assignment.SharedResource != null) return false;
         if (!request.NeedsEnemy) return request.SupplyId is not { } id || LiveItem(id);
         if (!issued.Contains(request.Target)) return false;
+        if (Restricted) return StillDetected(request);
         if (request == ledger.Last) return true;
         foreach (var contact in observedContacts)
             if (contact.Target == request.Target && (contact.Sources & request.AllowedSensors) != 0) return true;
@@ -212,6 +219,22 @@ public sealed partial class CharacterAgent
         }
         var move = assignment.Action.Movement;
         if (move.Direction.LengthSquared() > 1) move = move with { Direction = Vector2.Normalize(move.Direction) };
+        if (assignment.Action.Inspect is { } inspect && !returned && Able && inspect.Sequence > lastSequence)
+        {
+            ViewedPort = null;
+            if (inspect.MapIndex == null)
+                move = move with { Interaction=Interaction.Release, Sequence=inspect.Sequence };
+            else if (instruments.TryGetValue(inspect.MapIndex.Value,out var device) &&
+                !device.Removed && device.ParentInventory == null && actor.CanInteractWith(device,false) &&
+                device.IsInteractable(actor) && ReferenceEquals(Entity.FindEntityByID(device.ID),device))
+            {
+                TrackItem(device);
+                ViewedPort = inspect.Port;
+                if (device != actor.SelectedItem && device != actor.SelectedSecondaryItem)
+                    move = move with { Interaction=Interaction.Select, Target=device.ID, Sequence=inspect.Sequence };
+                else lastSequence = inspect.Sequence;
+            }
+        }
         movement = Canonical(move);
         pending = assignment;
         stagedPlan = context.ActivePlanId;

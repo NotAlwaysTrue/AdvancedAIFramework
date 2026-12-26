@@ -13,6 +13,202 @@ foreach ($name in 'Probe','Diagnostics','Solo','Network') {
 }
 dotnet build "$trial/Network" -m:1 -c Release -p:BuildTarget=Server
 if ($LASTEXITCODE) { throw 'Network server' }
+& "$trial/Compat.ps1" -Mode perception
+& "$trial/Compat.ps1" -Mode perception -Pfo
+& "$trial/Compat.ps1" -Mode perceptionworld
+& "$trial/Compat.ps1" -Mode perceptionworld -Pfo
+& "$trial/Compat.ps1" -Mode perceptiondock
+& "$trial/Compat.ps1" -Mode safety
+& "$trial/Compat.ps1" -Mode fire
+& "$trial/Compat.ps1" -Mode suite
+& "$trial/Compat.ps1" -Mode boundary
+& "$trial/Compat.ps1" -Mode handoff
+foreach ($order in 'First','Last','Absent') {
+    & "$trial/Compat.ps1" -Mode perceptionexamples -Examples $order
+}
+& "$trial/Compat.ps1" -Mode perceptioncost
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost team
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost long
+foreach ($load in 'barrage','panels','giant','combined','surge') {
+    & "$trial/Compat.ps1" -Mode perceptioncost -Cost $load -CostWarmup 300 -CostSteps 1200 -CostRepeats 3
+}
+& "$trial/Network.ps1" -Mode perception -WayPoint -Clients 1
+& "$trial/Network.ps1" -Mode perception -WayPoint -Clients 2
+~~~
+
+## AAF 3 contract trial
+
+Build both Windows outputs of the framework and the template first. Use the sibling Templates checkout. The strategy in Verification/PolicyProbe is compiled separately with only the contract and .NET. The probe plugin owns the simulation setup. Do not copy a second contract DLL into its folder. The trial verifies rejection of legacy binding, shared batch delivery, contact loss, thermal revocation, medical focus, a registered extension, fresh team scopes, three wiring outputs, independent power and signal age for two operators receiving different values for the same room, a single actual shot and a restricted operation followed by movement. The game setup forces known test signals at the corresponding connection and selects the local instrument. It does not exercise autonomous equipment acquisition or manual UI input.
+
+PerceptionBoundary runs after the equipment cases. It checks off-phase review, loss, pause, reset, ending an episode, explicit orders and AI control loss. The editor also removes and replaces a character with the same ID. A restricted strategy then waits for a release signal. Require twelve further simulation steps, nonzero skipped decisions and delivery of the order sent during that wait.
+
+The perceptionworld fixture substitutes a windowed door in the isolated copy. It tests the same door with and without window visibility and below the glass. The host supplies an AI sound in the next room, opens the door, moves an item out of a remote cabinet and changes a remote door. The trial finishes with a navigation command. For perceptiondock, compare the chart before and after a real docking and rebind. Docking generates extra hulls at runtime. They are absent from the initial chart. The examples trial requires both Windows builds of Patrol, Sensors and Sonar. It uses an equipped suit and handheld sonar with simulated readings. Absent loads Patrol alone.
+
+The normal build also includes the migrated safety, fire, control, handoff, terrain and dock fixtures. The control suite uses a strategy in Verification/PolicyProbe. It follows explicitly marked lanes and locally remembered contact keys. The host still attempts stale commands to test rejection. The identity case revokes a tracked target and verifies immediate contact removal before new vision. The expire case uses a short binding action lifetime. The yieldlock handoff uses elapsed time because the internal navigation state is private. These timing cases differ from 2.x. Use a fresh editor process for each. Safety temporarily revokes authority, reloads content, exercises plugin disposal, tests failed patch installation, reinstalls and transfers control to a player. Require seven successful checks. Fire selects only a contact key reported inside the marked lane or uses a directed command. Require all 32 RESULT lines to say ok=True. Terminal combat reasons are host diagnostics.
+
+### Simulation profiling
+
+The perceptioncost default runs three short repetitions at each of 1, 8 and 32 observers. Each repetition allows 60 warm-up steps and measures 180 ticks. Dense and team use 32 observers with a shared batch policy or a centralized team policy. Long uses 32 observers and three repetitions with 1,800 warm-up and 7,200 measured steps each. At 60 Hz these are 30 and 120 seconds. The fixture maintains room oxygen to prevent attrition.
+
+Stress modes run 32 observers at 10 Hz. Each run defaults to 300 warm-up and 1,200 measured steps, repeated three times. Keep both lengths divisible by 12 to align batches and shots. The pressure fixtures exercise the observer layer. They do not benchmark autonomous aiming, impact damage or a campaign.
+
+| Mode | Load |
+| --- | --- |
+| barrage | Eight synchronized ranged weapons launch every fourth simulation step. The fixture sets the cooldown before equip, loads a new round, calls Use, verifies the projectile and removes it before impact. The 120 launches per simulated second exercise the real sound hook. |
+| panels | Each observer selects a powered status monitor with two direct readings per room. Each snapshot must contain both readings for every room on the vessel at the current step. |
+| giant | StressFixture.py adds 512 isolated rooms and 2,048 junction boxes outside the occupied decks. This increases the number of map entities and AI targets without changing the connected navigation routes. |
+| combined | Both pressure sources on the 557-room vessel. The test reports first-frame buffer overflow separately for comparisons to older builds. Check lost=0 on the optimized build. |
+| surge | Combined load with all monitors first powered on during the measured interval, 16 remote oxygen values changing every step and one monitor periodically disabled. Check fresh readings, withdrawal and recovery. Keep at least 240 measured steps. To include two minutes of simulated load after a thirty-second warm-up, use -Cost surge -CostWarmup 1800 -CostSteps 7200 -CostRepeats 1. |
+
+The firing probe measures the framework callback inside the game update, outside AgentRegistry.Tick. The CSV adds the two timings for the same step before computing framework percentiles. Launch setup, projectile creation and removal affect game time only. The surge probe additionally records MapEntity.UpdateAll, Character.UpdateAll and the framework plugin update. The plugin includes the registry. Do not add it to registry time. Event and action totals include warm-up and stop at the last delivered batch. Shot counts in the CSV cover measured steps only.
+
+Use a single isolated game for timing comparisons. Keep the scripts, machine, map, seed, policy cadence, crew placement and Release configuration fixed. The profiler records registry and GameScreen.Update time separately and writes one CSV per repetition outside the timed steps. The latter includes other simulation work. It excludes rendering. Capture can include a nested vision review, so the component times do not sum to the registry total. A scan is a sampling pass, not necessarily a full discovery sweep. The LOS counter counts visibility helper calls inside those passes, including near-zero segments. Treat an UNAVAILABLE line as a missing counter. Allocation counts cover the simulation thread during the registry and instrumented launch callbacks. Policy worker allocations, including expansion of queued instrument readings, are excluded. GC counts cover the process. GC and delivery counters include warm-up. Keep the raw CSVs and check the distribution, active observers, missed decisions, faults, timeouts and event gaps alongside the DONE marker.
+
+For detailed timing, run the same load with and without remote machinery. The box count is per annex and ranges from 0 to 4. Use a separate run for the visibility comparison.
+
+~~~powershell
+foreach ($boxes in 4,0) {
+    & "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostBoxes $boxes -CostWarmup 600 -CostSteps 1800 -CostRepeats 2
+}
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostVerifyRays -CostSteps 600 -CostRepeats 1
+~~~
+
+To stress simultaneous restarts, use -Cost surge -CostCycleAll -CostProfile -CostSteps 2400 -CostWarmup 300 -CostRepeats 1. All 32 displays first power on at measured step 31 and disconnect together for 18 steps every 300 steps. With this cadence, expect 768 revoked samples and 256 first samples after reconnection. Include the next five steps when totaling worker allocations per startup in case an expansion finishes after the corresponding simulation step.
+
+CostProfile writes a second CSV with the same row order and a detail- prefix. Its probes add overhead, especially on short rays. Compare profiled runs with one another. Use the default probe for final timing.
+
+- The three map intervals surround Powered.UpdatePower. In the current Windows client, Conditions is Item.UpdatePendingConditionUpdates. Items measures from its return to entry into MapEntity.UpdateAllProjSpecific. Client measures that call. Tail includes the remaining counters, entity spawning and hook overhead. Their sum equals the interval after power. The probe skips per-item hooks unless -CostItems is enabled.
+- Map, power and item cycles use QueryThreadCycleTime on the calling simulation thread. A wall-time spike with unchanged cycles may involve descheduling. Frequency changes, blocking and managed pauses preclude a direct time conversion or an attribution to a specific item. Items pause is nested in map pause. First display is the first authorized direct sample during the step.
+- Fire includes the entire launch fixture and the nested shot callback. Rays and display are parts of sight and device sampling respectively. The device_peak and display_peak intervals cover the longest single observer read and the longest direct display sample in a step. The two peaks can belong to different observers.
+- Game and map bytes cover the calling thread in each interval. Expanded bytes count allocations inside Pending.Expand on policy workers. Process bytes are approximate. Worker, process and collection counters are deltas since the preceding update ended. An asynchronous batch may be counted on a later step.
+- Pause measures changes in the runtime's cumulative GC pause counter during the update. Gap pause covers the interval since the previous update ended. Registry and map pause are nested samples. These counters cannot assign individual pauses to an allocation source.
+
+### Correlating long updates with the Windows scheduler
+
+Build the collector in the copied trial. Run the following commands in an elevated Windows PowerShell session that has permission to create kernel ETW sessions. The collector starts after the trial reports its simulation thread. It enables system-wide dispatcher and runtime providers temporarily, by default keeps only the target thread's switches and readiness, target process GC events and optional allocation samples, and stops its own sessions when the trial exits. It writes no raw ETL or stacks. Keep the output with the matching trial log.
+
+~~~powershell
+dotnet build "$trial/Trace" -c Release
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostSteps 7200 -CostWarmup 1800 -CostRepeats 1
+$tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+python "$trial/MeasureTrace.py" "$trial/$tag" -r 1
+~~~
+
+Check the CLOCK thread and frequency against BEGIN and require zero lost events. The analyzer uses QPC throughout, checks coverage, joins phase start times to scheduling gaps and GC suspension windows, and writes joined- CSVs. Each off interval spans a switch-out to the matching switch-in. Ready covers a runnable or standby thread and the portion after an explicit ready event. Wait covers an observed waiting state until that event. Leave unmatched state time unclassified. GC spans runtime suspension request through restart completion, including the time to reach suspension. Outside is off-CPU time excluding the intersection with GC. Residual subtracts the union from elapsed time. It can include interrupts and other delays. Treat it as a sensitivity check. Use raw game time for percentiles.
+
+For deeper attribution add -CostItems to a separate profiled run. The items- CSV groups each Item.Update inside the loop by prefab and records the worst single item with its start QPC. Counts include the stock vessel. For component detail it rotates through one in sixteen junction boxes. The sampled total includes all nested scopes. Some hooks may be inlined or unused. Check UNAVAILABLE lines. Avoid adding parent and child times or counting samples as exact allocation sizes. With -CostTrace this mode also enables CLR allocation ticks for the simulation thread. Compare timing only between runs using the same probe settings.
+
+The optional AAF_NATIVE_POWER=1 process environment setting enables narrowly matched optimizations of the native Powered.Voltage getter and PowerTransfer.RefreshConnections. Use AAF_NATIVE_POWER=voltage to isolate the getter. It affects the entire game process, including devices outside AAF. It defaults to off. Set it on the test launcher before starting a **new** process and restore the original environment value afterwards. Run with -CostItems to compare the patched getter against the unmodified getter on detached test objects. Require VOLTAGE reference matches=2060 and, for the full optimization with annex boxes, CONNECTIONS reference matches=6. Without this flag the test only checks that the requested optimization is active. For the final timing comparison omit -CostProfile, -CostItems and -CostTrace.
+
+#### Diagnosing simulation thread delays
+
+Add `-CostWait` to a separate `-CostScheduling` capture for switch stacks and background GC events.
+The isolated Trace collector uses more buffers in this mode. It writes runtime module offsets only
+for DelayExecution switches of the target thread. Use the matching runtime PDB, including GUID and
+age. Examine `return_frames` at the resuming switch as well as `frames`. Run MeasureTrace.py as below.
+The step-delays file excludes inter-step sleeps. A background GC number identifies overlap with the
+collection, while suspension_us measures suspension of managed execution. A zero suspension duration
+does not exclude allocation throttling. Check the call stack before attributing a wait. This option
+does not force collections. Keep diagnostic timings separate from comparison runs.
+
+#### Comparing active and unloaded AAF
+
+Copy the Comparison folder into the isolated trial alongside Probe. Build both variants there.
+The lighter comparison probe uses the same game, map, character and firing timers for every run.
+The Native and Fixed builds have no AAF reference and fail if the framework is loaded. Native runs
+ordinary AI. Fixed suppresses the 32 test controllers to keep them near the panels. On binds the 32
+agents to one shared batch recorder. Check RUNMODE, CLOCK, MEASURE, frame counts and DONE. Compare
+range and native update counts, since roaming characters can change the amount of simulation work.
+
+~~~powershell
+foreach ($flag in 'true','false') {
+    dotnet build "$trial/Comparison" -c Release -p:WithFramework=$flag
+    if ($LASTEXITCODE) { throw 'Comparison build failed' }
+}
+$captures = foreach ($variant in 'Native','On','Fixed') {
+    & "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 600 -CostSteps 2880 -CostCompare $variant | Out-Host
+    $tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+    "$trial/$tag"
+}
+python "$trial/CompareFramework.py" @captures
+~~~
+
+Use CompareFramework.py with MeasureTrace.py and MeasureScheduling.py in the same directory and
+NumPy 1.22 or newer. The metrics files contain microseconds except for step number, bytes, external
+CPU percent and the filter flag. The matched rows use the same six-step indices in every run. Exclude
+waves with identified build CPU activity, average external load at least 25%, or peak external load at
+least 35% in an update or its full interval. Unclassified host activity still contributes to external
+load. Report the retained count alongside unfiltered results. Match load and reverse test order on
+replication. The observed game time covers GameScreen.Update including fixture shots, excluding
+rendering and the pre-update driver.
+
+#### Measuring inference and processor activity together
+
+For the Windows offline surge test, add `-CostScheduling`. Run one game at a time. Use a multiple of 240 measured steps, a multiple of 12 warm-up steps (at least 300) and one repeat. Set both policy count and concurrency explicitly when comparing machines. The default settings use one shared recorder and the runtime's concurrency limit.
+
+~~~powershell
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 600 -CostSteps 4800 -CostPolicies 12 -CostConcurrency 3 -CostPrefetch 9 -CostWork 800000
+$tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+python "$trial/MeasureTrace.py" "$trial/$tag"
+python "$trial/MeasureScheduling.py" "$trial/$tag"
+~~~
+
+The second analyzer requires NumPy. Set `-CostPrefetch 0` for ordinary dispatch. The probe splits 32 observers among independent synchronous recorders. Extra computation runs once per batch in the middle two of every four 60-step blocks. It leaves actions unchanged. With `-CostWork 0` every block has the same workload. Check the job count, member count, timeouts, skipped decisions, lost events and discontinuities before comparing runs. Use the same map, probes and processor settings. Repeat comparisons under similar external CPU load.
+
+For a same-process crossover, add `-CostPair` with positive work, a warm-up divisible by 60 and a concurrency limit below the policy count. This special probe applies the same extra computation to every batch. In each group of four 60-step blocks it uses full concurrency without prefetch in the first and last blocks, and the requested limit and prefetch in the middle two. The probe sets the internal queue options only between drained waves. A nonempty running set at a boundary invalidates the trial. Production configuration still requires an idle runtime with no bindings.
+
+The collector also retains both switch participants' process names, process and thread IDs and dynamic priorities for switches involving the simulation thread. It records target process scheduling intervals, anonymous non-idle intervals and interrupt intervals per logical processor. Keep these diagnostic files local. Each little-endian activity record has an end QPC (int64), duration in ticks (int32), logical CPU (uint16) and kind (uint16, 0 for non-idle, 1 for DPC, 2 for ISR). The analyzer merges overlapping intervals before computing occupancy.
+
+Use `-gaps.csv` for the first replacement and the last thread before resumption, possibly on a different processor. A worker label means its first time slice contains a recorded job. Only `direct_job_ready_us` counts the exact intersection of that job on the original CPU with main-thread readiness outside GC. It can include readiness after a voluntary wait. Filter state 1 or 3 to study runnable switch-outs. CPU contention elsewhere and driver causality cannot be inferred from this intersection alone. `-schedule.csv` aggregates these intersections per update in `direct_ready_us`. Its `last_job_us` measures time from update start until the last job from that decision step finishes. Filter to rows with jobs. This excludes action delivery. `other_cpu_pct` subtracts the game's scheduled intervals from busy time. It includes unresolved owners and interrupts during idle. Use `-workcpu.csv` for job execution slices and `-cpu.csv` for utilization, DPC and ISR occupancy across the measurement window.
+
+#### Comparing inference concurrency and priority
+
+Use a Windows offline client on an otherwise quiet machine. Build the framework, probe and collector first. Do not build, scan or run another trial during sampling. The following crossover keeps 12 independent synchronous policies busy. It rotates the concurrency cap (12, 6 or 3) and the worker's managed priority (Normal or BelowNormal during the synchronous call). The lower caps prefetch 6 and 9 extra batches respectively, so all configurations admit the same 12 frozen batches per decision. These comparisons include the cost of permit handoff.
+
+~~~powershell
+$prefixes = foreach ($order in 1,2) {
+    & "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostSteps 6480 -CostWarmup 720 -CostPolicies 12 -CostWork 800000 -CostPriorityMatrix $order | Out-Host
+    $tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+    "$trial/$tag"
+}
+foreach ($prefix in $prefixes) {
+    python "$trial/MeasureTrace.py" $prefix
+    python "$trial/MeasureScheduling.py" $prefix
+}
+python "$trial/CompareScheduling.py" @prefixes --out "$trial/priority.csv"
+~~~
+
+The matrix probe sets natural deterioration speed to zero only for its synthetic status monitors. Native monitors may start losing condition after 120 seconds. Real power cycling, interaction, fresh readings and full condition are still checked. A trial with failed fixture checks is invalid.
+
+One 360-step cycle has six 60-step blocks, one per condition. The order rotates over 2160 steps and is reversed in the second run. Use whole cycles of 2160 steps and multiples of 360 warm-up steps. The worker probe checks priority inside each batch and restoration on return. The analyzer checks actual overlap and rejects unexpected waves, priorities or incomplete captures. Check the trial log for completion and zero errors. Raw times include profiler overhead.
+
+The collector also saves anonymous scheduled intervals of known build tools in `-buildcpu.csv`. It distinguishes recognized compiler and build activity from other dotnet hosts. CLI verbs are classified in memory. No command lines are saved. The `matched` subset removes a six-step decision wave if a known compiler or any dotnet host ran on any CPU during it, if other activity reached 35% in an update or its full interval, or if other activity averaged at least 25% over the wave. All five counterparts at the same position in that cycle are dropped too. This covers gaps between updates. Raw results retain every step. `no_build` removes classified builds only. `quiet` applies the same load screen independently. `controlled` excludes all six waves if any wave contains a classified build or exceeds the same load limits. Other dotnet hosts are counted against these limits. `low_host` is a paired sensitivity check that tolerates up to a tenth of one CPU of unclassified host activity. Never use it to claim a capture free of dotnet hosts. These thresholds are diagnostic choices. They do not eliminate unrecognized programs or control for every competing interrupt. Report the retained count. Collect more runs if matched samples are sparse.
+
+#### Comparing visibility paths
+
+For a paired comparison add -CostCompareRays to -CostProfile and use a multiple of 48 measured steps. Four consecutive 12-step blocks run full queries, candidate checks, candidate checks and full queries. Each block covers three volleys and two decisions in surge. The full path clears the candidate before every segment in the same build. Pass --profile to MeasurePerception.py to join the files and summarize each path separately. Episodes such as the first monitor start still occur on a single step.
+
+Use -CostCompareTargets in place of -CostCompareRays to retain the within-target optimization and compare clearing the candidate at each character against retaining it for one synchronous pass. The full_ray column marks the control blocks in either comparison. MeasurePerception.py --profile labels the paths according to the COMPARE log entry.
+
+CostVerifyRays repeats each segment using the full world query with no candidate. Require nonzero checked and blocked counts and zero mismatches on the RAYS line. These checks include warm-up and are excluded from performance comparisons.
+
+To recompute percentiles from the original per-step CSV files, supply the tagged logs in their staging directory. One row is written for each crew size and repetition. The script checks step counts and simulation timing coverage.
+
+~~~powershell
+$logs = Get-ChildItem "$trial/perceptioncost-*.log" | Where-Object {
+    $_.Name -match '^perceptioncost-\d{8}-\d{6}\.log$' -and
+        (Select-String -LiteralPath $_.FullName -Pattern '^DONE perceptioncost' -Quiet)
+}
+python Verification/Windows/MeasurePerception.py $logs.FullName > "$trial/performance.csv"
+~~~
+
+Require a DONE perception marker after all PASS lines. For a network trial require client evidence of GameScreen and authority=False for every requested peer. Two sessions must authenticate separately. Do not accept a single connection as a two-client result.
+
+## Archived controller trials
+
+The following sections document the 2.x baseline except for the migrated modes listed above. Many use privileged test fixtures and the old ordinary role binding. Run those versions with the matching older framework and templates. The production AAF 3 registry rejects that interface. Do not use an old PASS line as acceptance of a 3.x policy.
+
+~~~powershell
 & "$trial/Compat.ps1" -Mode nav
 & "$trial/Compat.ps1" -Mode controllerreset -Pfo
 foreach ($mode in 'nav','staticnav','repair','cut','yield','fault','pending','slices','reservation','cutreset','timeout','transfer','revoke') { & "$trial/Compat.ps1" -Mode $mode -Pfo }
