@@ -4,6 +4,8 @@ using AdvancedAIFramework.Perception;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using FarseerPhysics.Dynamics;
 using V = System.Numerics.Vector2;
 using X = Microsoft.Xna.Framework.Vector2;
@@ -116,23 +118,42 @@ public sealed partial class CharacterAgent
         inbox.Add(new(0,AgentRuntime.Registry.Step,AgentRuntime.Registry.Time,Change.Order,Source.Command,Order:order));
     }
 
-    private bool InSight(Character other)
+    // Stack-local to a single synchronous pass. A visibility callback may
+    // move either actor, so invalidate the entire pose before handing off.
+    private struct SightPass
     {
-        Fixture? candidate=null;
-        return InSight(other,ref candidate);
+        internal VisionSettings.Cone Cone;
+        internal X Origin;
+        internal float Facing;
+        internal Eye? Eye;
+        internal bool Ready;
+        internal Fixture? Candidate;
     }
 
-    private bool InSight(Character other,ref Fixture? candidate)
+    private bool InSight(Character other)
     {
-        if (other.InDetectable || !Vision.Includes(Point(other.WorldPosition-actor.WorldPosition),actor.AnimController.Dir))
-            return false;
-        var anim = actor.AnimController;
-        ISpatialEntity from = anim.SimplePhysicsEnabled ? actor :
-            anim.GetLimb(LimbType.Head) ?? anim.GetLimb(LimbType.Torso) ?? anim.MainLimb;
-        if (!CanSeeCharacter(from,other,ref candidate)) return false;
-        // No candidate survives a host visibility callback, which may alter the world.
-        candidate=null;
-        return EnvironmentVisible == null || EnvironmentVisible(actor,other);
+        SightPass pass=default;
+        return InSight(other,ref pass,out _);
+    }
+
+    private bool InSight(Character other,ref SightPass pass,out X position)
+    {
+        position=default;
+        if (other.InDetectable) return false;
+        if (!pass.Ready)
+        {
+            pass.Cone=new(Vision);
+            pass.Origin=actor.WorldPosition;
+            pass.Facing=actor.AnimController.Dir;
+            pass.Ready=true;
+        }
+        position=other.WorldPosition;
+        if (!pass.Cone.Includes(Point(position-pass.Origin),pass.Facing)) return false;
+        if (!CanSeeCharacter(pass.Eye ??= GetEye(),other,position,ref pass.Candidate)) return false;
+        pass.Candidate=null;
+        if (EnvironmentVisible==null) return true;
+        pass=default;
+        return EnvironmentVisible(actor,other);
     }
 
     private void SampleSight(bool discover, bool review)
@@ -140,16 +161,44 @@ public sealed partial class CharacterAgent
         long step = context.SimulationStep;
         if (discover) lastDiscovery = step;
         if (review) lastReview = step;
+        // A host callback can mutate physics during iteration. In that case
+        // always query the world and discard the previous hit before callbacks.
+        if (EnvironmentVisible==null && Character.CharacterList.Count>=8 && (discover || tracks.Count>=5))
+            // A dense review already has several targets. Query on its first
+            // uncached ray instead of paying for two full world casts first.
+            // Discovery alone may find nothing, so keep its adaptive threshold.
+            castsUntilQuery=review && tracks.Count>=5 ? 1 : 3;
+        try { ScanCharacters(step,discover,review); }
+        finally
+        {
+            castsUntilQuery=0;
+            completeQuery=false;
+            localBlockers.Clear();
+            sightBlocker=null;
+            inspectedWall=null;
+            wholeWallBlocks=false;
+        }
+    }
+
+    private void ScanCharacters(long step,bool discover,bool review)
+    {
         // Neighboring targets often share one obstruction. Retest its geometry on
         // each new segment and discard the candidate at the end of this pass.
-        Fixture? candidate=null;
+        SightPass pass=default;
+        int refreshed=0;
         if (Able && !returned)
         foreach (var other in Character.CharacterList)
         {
-            if (other == actor || other.Removed || !other.Enabled || other.IsDead) continue;
-            bool known = tracks.TryGetValue(other,out var old);
-            if (known ? !review || old.Contact.Step == step : !discover) continue;
-            bool visual = InSight(other,ref candidate);
+            if (other == actor) continue;
+            // Do not copy a full Track for characters skipped by this phase.
+            // Only update the same slot when no callback or insertion can
+            // have changed the dictionary since the lookup.
+            ref var slot=ref CollectionsMarshal.GetValueRefOrNullRef(tracks,other);
+            bool known=!Unsafe.IsNullRef(ref slot);
+            if (known ? !review || slot.Contact.Step == step : !discover) continue;
+            if (other.Removed || !other.Enabled || other.IsDead) continue;
+            var old=known ? slot : default;
+            bool visual = InSight(other,ref pass,out var position);
             if (inbox == null) return;
             // A host visibility callback can revoke an existing contact.
             if (known && EnvironmentVisible != null && !tracks.ContainsKey(other)) continue;
@@ -157,16 +206,20 @@ public sealed partial class CharacterAgent
             if (!visual && !thermal) continue;
             Source origin = visual ? Source.Vision : Source.Thermal;
             bool fresh = !known || old.Contact.Source != origin;
-            if (fresh && known) Lost(old);
+            if (fresh && known) Lost(inbox,context.SimulationStep,context.SimulationTime,old.Contact);
             var key = fresh ? new ContactKey(Guid.NewGuid()) : old.Contact.Key;
-            var point = Point(other.WorldPosition);
+            var point = Point(visual && EnvironmentVisible==null ? position : other.WorldPosition);
             var contact = new Contact(key,origin,visual ? point : Senses.HeatSpot(point), visual ? 0 : 23,step);
             CharacterRef target = fresh ? TrackCharacter(other) : old.Target;
             var sensor = visual ? SensorKind.Visual : SensorKind.Thermal;
-            tracks[other] = new(contact,target,sensor);
+            if (known && !fresh && EnvironmentVisible==null) slot=new(contact,target,sensor);
+            else tracks[other] = new(contact,target,sensor);
+            refreshed++;
             if (fresh) inbox!.Add(new(0,step,context.SimulationTime,Change.Detected,origin,contact));
         }
-        if (!review) return;
+        // A contact already marked with this step is skipped above, so a
+        // complete pass counts each entry at most once, even for a repeated ID.
+        if (!review || EnvironmentVisible==null && refreshed==tracks.Count) return;
         foreach (var (entity,track) in tracks)
             if (track.Contact.Step != step) expired.Add(entity);
         foreach (var entity in expired)
@@ -183,11 +236,69 @@ public sealed partial class CharacterAgent
     private void RetireContact(Character entity, CharacterRef target)
     {
         issued.Remove(target);
-        if (tracks.Remove(entity, out var track)) Lost(track);
+        if (tracks.Remove(entity, out var track))
+            Lost(inbox!,context.SimulationStep,context.SimulationTime,track.Contact);
     }
 
-    private void Lost(Track track) => inbox!.Add(new(0,context.SimulationStep,context.SimulationTime,
-        Change.Lost,track.Contact.Source,track.Contact));
+    private static void Lost(Inbox sink,long step,double time,Contact contact) =>
+        sink.Add(new(0,step,time,Change.Lost,contact.Source,contact));
+
+    private delegate bool RemoveTrack(Character entity,out Track track);
+
+    internal static void PrepareSight()
+    {
+        // Prepare only the concrete bodies. Do not run an observer, query
+        // physics, materialize a character, or invoke any visibility extension.
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.DeclaredOnly |
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic;
+        foreach (var method in typeof(CharacterAgent).GetMethods(flags))
+            if (method.Name is nameof(SampleSight) or nameof(ScanCharacters) or nameof(InSight) or
+                nameof(CanSeeCharacter) or nameof(CanSeePoint) or nameof(GetEye) or nameof(SightClear) or
+                nameof(BlocksRay) or nameof(SightHit) or nameof(AllSectionsBlock) or nameof(QuerySight) or
+                nameof(CollectBlocker) or nameof(LocalSightClear) or nameof(WorldSightClear) or
+                nameof(RetireContact) or nameof(CaptureRestricted) or nameof(SamplePerception) or
+                nameof(SampleHearing) or nameof(SampleDevices))
+                RuntimeHelpers.PrepareMethod(method.MethodHandle);
+    }
+
+    internal static void PrepareObservationDelivery()
+    {
+        // Exercise only local values and a private inbox. Nothing is registered
+        // with the world and no synthetic observation is ever sent to a policy.
+        var sink=new Inbox();
+        var noises=new List<Noise>();
+        noises.Add(default);
+        noises.Add(default);
+        foreach (var noise in noises.ToArray()) sink.AddSound(1,0,noise);
+        var display=new DisplayFrame([new("room",90,0)],1);
+        sink.AddReadings(1,0,new Inbox.ReadingBatch(display));
+        var (gap,through,pending)=sink.Read();
+        _=display.Snapshot.Values;
+        if (pending!=null)
+            foreach (var e in pending.Expand(gap)) _=e.Reading;
+        sink.Acknowledge(through);
+        _=sink.Read(); // Trim acknowledged segments, including the first Dequeue.
+    }
+
+    // The first missed contact can occur long after all positive sight paths
+    // are hot. Compile the exact closed generic overloads without touching
+    // live collections, reading a world object or publishing a policy event.
+    internal static void PrepareContactLoss()
+    {
+        var byId=new Dictionary<ushort,(Character Entity,CharacterRef Token)>();
+        var grants=new HashSet<CharacterRef>();
+        var byActor=new Dictionary<Character,Track>(ReferenceEqualityComparer.Instance);
+        // A complete refresh skips the expiry loop, so even the enumerator
+        // can first be compiled much later than the first successful scan.
+        using var candidates=byActor.GetEnumerator();
+        _=candidates.MoveNext();
+        RuntimeHelpers.PrepareDelegate((Func<ushort,bool>)byId.Remove);
+        RuntimeHelpers.PrepareDelegate((Func<CharacterRef,bool>)grants.Remove);
+        RuntimeHelpers.PrepareDelegate((RemoveTrack)byActor.Remove);
+        RuntimeHelpers.PrepareDelegate((Action<Inbox,long,double,Contact>)Lost);
+        RuntimeHelpers.PrepareDelegate((Action<ObservationEvent>)new Inbox().Add);
+    }
 
     private bool StillDetected(CombatRequest request)
     {
@@ -227,14 +338,16 @@ public sealed partial class CharacterAgent
             {
                 Progress = new() { Generation=Progress.Generation, GoalVersion=Progress.GoalVersion }
             };
-            var grants = tracks.Count==0 ? null : ImmutableArray.CreateBuilder<Grant>(tracks.Count);
-            var visible = tracks.Count==0 ? null : ImmutableArray.CreateBuilder<Contact>(tracks.Count);
+            var grants = tracks.Count==0 ? Array.Empty<Grant>() : new Grant[tracks.Count];
+            var visible = tracks.Count==0 ? Array.Empty<Contact>() : new Contact[tracks.Count];
+            int seen=0,granted=0;
             foreach (var track in tracks.Values)
             {
-                visible!.Add(track.Contact);
+                visible[seen++]=track.Contact;
                 if ((track.Sensor & AllowedSensors) == 0) continue;
-                grants!.Add(new(track.Contact.Key,track.Target,track.Sensor));
+                grants[granted++]=new(track.Contact.Key,track.Target,track.Sensor);
             }
+            if (granted!=grants.Length) Array.Resize(ref grants,granted);
             // Restricted operations carry a payload only. Combat uses observer-scoped grants directly.
             customGrants = allowedActions.IsEmpty ? [] : Directory(CustomActions.Registry.View);
             observedCustomDecision = context.DecisionId;
@@ -245,11 +358,11 @@ public sealed partial class CharacterAgent
                 new(end.Id.Action.Key.Provider,end.Id.Action.Key.Name,end.Id.Action.Key.Version),
                 end.Id.Sequence,end.Status == CustomActionStatus.Succeeded) : (OperationResult?)null;
             var frame = new ObservationFrame(new(scope.Round,scope.Binding,scope.Episode),context.SimulationStep,
-                context.SimulationTime,self,map,visible?.MoveToImmutable() ?? [],CurrentReadings,sounds,delta,lastFeedback,
+                context.SimulationTime,self,map,ImmutableCollectionsMarshal.AsImmutableArray(visible),readings,sounds,delta,lastFeedback,
                 customGrants.IsEmpty ? [] : [..customGrants.Select(g => new Operation(g.Key.Provider,g.Key.Name,g.Key.Version))],operation);
             snapshot = new(movementState,epoch,owner,context.SimulationTime,default,[],default,default)
             {
-                Returned=returned,CustomActions=customGrants,Delivery=new(frame,inbox,through,grants?.DrainToImmutable() ?? [],batch),
+                Returned=returned,CustomActions=customGrants,Delivery=new(frame,inbox,through,ImmutableCollectionsMarshal.AsImmutableArray(grants),batch,displayFrame),
                 LastRequest=(ledger.Last.Sequence,ledger.Last.ExpiresAt),PendingOperation=executing?.Request
             };
             return true;

@@ -16,6 +16,7 @@ AdvancedAIFramework (AAF) runs C# agents in Barotrauma. Your mod supplies the po
 
 - [Custom data sources, sensor signals and actions](Doc/CUSTOM.md)
 - [Runtime, threading and console commands](Doc/README.md#lifecycle-and-threading)
+- [Background JIT warmup and the local `aaf_jit` switch](Doc/README.md#jit-warmup)
 - [Centralized team decisions and exclusive reservations](Doc/GROUPS.md)
 - [Character movement, route queries and custom interpreters](Doc/NAVIGATION.md)
 - [Optional PFO integration and deployment](Doc/COMPAT.md)

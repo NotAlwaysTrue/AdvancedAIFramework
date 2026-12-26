@@ -13,7 +13,8 @@ internal sealed partial class PerceptionCost
     private delegate bool RayTest(CharacterAgent observer,Vector2 start,Vector2 end,ref Fixture candidate);
     private static RayTest fullRay;
     private static bool comparing;
-    private static int checkedRays, testedCandidates, blockedRays, rayErrors;
+    private static int checkedRays, localRays, testedCandidates, blockedRays, rayErrors;
+    private static void LocalStart() => localRays++;
     private static void CandidateStart() => testedCandidates++;
     private static void CandidateFinish(bool __result) { if (__result) blockedRays++; }
     private static void VerifyStart() { if (!comparing) Ray(); }
@@ -28,6 +29,48 @@ internal sealed partial class PerceptionCost
             checkedRays++;
         }
         finally { comparing=false; }
+    }
+
+    private void CheckRayFallbacks()
+    {
+        var world=Barotrauma.GameMain.World;
+        var start=Barotrauma.Submarine.MainSub.SimPosition+new Vector2(100,100);
+        var forward=new Vector2(crew[0].AnimController.Dir>0 ? 1 : -1,0);
+        var cast=HarmonyLib.AccessTools.Method(typeof(CharacterAgent),"SightClear").CreateDelegate<RayTest>();
+        var countdown=HarmonyLib.AccessTools.Field(typeof(CharacterAgent),"castsUntilQuery");
+        var complete=HarmonyLib.AccessTools.Field(typeof(CharacterAgent),"completeQuery");
+        var fixtures=new List<Body>();
+        void Add(float distance,int count,bool sensor=false)
+        {
+            var body=world.CreateBody(start+forward*distance,0,FarseerPhysics.BodyType.Static,false);
+            fixtures.Add(body);
+            for (int i=0;i<count;i++)
+                body.CreateFixture(new FarseerPhysics.Collision.Shapes.CircleShape(.2f,1),
+                    Barotrauma.Physics.CollisionWall,Category.All).IsSensor=sensor;
+        }
+        void Check(float distance,bool visible,bool collected)
+        {
+            var observer=new CharacterAgent(crew[0]);
+            countdown.SetValue(observer,1);
+            Fixture candidate=null,reference=null;
+            var end=start+forward*distance;
+            if (cast(observer,start,end,ref candidate)!=visible ||
+                fullRay(observer,start,end,ref reference)!=visible || (bool)complete.GetValue(observer)!=collected)
+                throw new Exception($"Visibility fallback distance={distance} expected={visible} collected={collected}");
+        }
+        try
+        {
+            Add(1,1,true);
+            Add(13,1);
+            Check(3,true,true);
+            Check(15,false,true);
+            Add(2,1);
+            Check(3,false,true);
+            Add(4,24);
+            Check(3,false,false);
+            log("RAY FALLBACK sensor, out-of-bounds, local wall, overflow passed");
+        }
+        finally { foreach (var body in fixtures) world.Remove(body); }
     }
 
     private struct Detail
@@ -144,6 +187,13 @@ internal sealed partial class PerceptionCost
         detail.MapCycles=Cycles()-mapCycles;
         detail.MapPause=Pause()-mapPause;
         detail.MapBytes=GC.GetAllocatedBytesForCurrentThread()-mapBytes;
+    }
+
+    // CompareTargets isolates candidate reuse. The full-ray control must also
+    // disable the per-pass query, otherwise it no longer measures world casts.
+    private static void ControlQuery(ref int ___castsUntilQuery)
+    {
+        if (compareTargets || detail.FullRay) ___castsUntilQuery=0;
     }
 
     private static void CompareTargetStart(ref Fixture candidate)

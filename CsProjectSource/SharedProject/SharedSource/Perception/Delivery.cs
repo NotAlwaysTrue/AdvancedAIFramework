@@ -1,7 +1,10 @@
 using AdvancedAIFramework.API;
 using AdvancedAIFramework.Contracts;
 using AdvancedAIFramework.Navigation;
+using AdvancedAIFramework.Scheduling;
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using Segment = AdvancedAIFramework.Contracts.EventDelta.Segment;
 using X = Microsoft.Xna.Framework.Vector2;
 
 namespace AdvancedAIFramework.Perception;
@@ -32,11 +35,15 @@ internal sealed record FrozenOrders(ImmutableArray<TeamTask> Tasks, ImmutableDic
 internal sealed class Inbox
 {
     // One scope per inbox. Only simulation code touches this queue. A contiguous
-    // immutable instrument batch occupies one slot but consumes its full sequence
+    // immutable batch occupies one slot but consumes its full sequence
     // range, including when the oldest retained event falls inside a batch.
     private const int DefaultCapacity = 256, MaxBatchCapacity = 2048;
     private int capacity, batches;
     private readonly Queue<Segment> history = new();
+    private Noise[]? burst;
+    private int burstCount;
+    private long burstStep;
+    private double burstTime;
     private long written, delivered, earliest = 1;
     private static readonly EventDelta Empty = new([],null,null);
 
@@ -48,55 +55,57 @@ internal sealed class Inbox
 
     // The only data shared between authorized operators are immutable reading
     // payloads. No observer ID, sequence, grant or per-observer event is shared.
-    internal sealed class ReadingBatch
+    internal sealed class ReadingBatch : EventDelta.IFrozenReadings
     {
-        internal readonly ImmutableArray<Reading> Values;
-        private readonly Lazy<ImmutableArray<ObservationEvent>> templates;
+        private readonly ImmutableArray<Reading> values;
+        private readonly ImmutableArray<CharacterAgent.MonitorSample> changes;
+        private readonly long sampledAt;
+        private readonly CharacterAgent.DisplayFrame? display;
+        internal int Count { get; }
+        internal Source FirstSource => values.IsDefault ? Source.Monitor : values[0].Source;
+        internal EventDelta.Template Template { get; }
 
         internal ReadingBatch(ImmutableArray<Reading> values)
         {
-            Values=values;
-            templates=new(Build);
+            this.values=values;
+            Count=values.Length;
+            Template=new(Count,this);
         }
 
-        // Only workers expand frozen batches. The simulation never waits for
-        // publication, even if the display changes while a batch is in flight.
-        private ImmutableArray<ObservationEvent> Build()
+        internal ReadingBatch(ImmutableArray<CharacterAgent.MonitorSample> changes,long sampledAt)
         {
-            var result=ImmutableArray.CreateBuilder<ObservationEvent>(Values.Length);
-            foreach (var value in Values)
-                result.Add(new(0,0,0,Change.Reading,value.Source,Reading:value));
-            return result.MoveToImmutable();
+            this.changes=changes;
+            this.sampledAt=sampledAt;
+            Count=changes.Length;
+            Template=new(Count,this);
         }
 
-        internal ImmutableArray<ObservationEvent> Templates => templates.Value;
+        // A direct monitor has two slots per frozen room. Recording the
+        // sequence range needs neither a Reading[] nor any formatted strings.
+        internal ReadingBatch(CharacterAgent.DisplayFrame frame) : this(frame,frame.Count*2) { }
+
+        private ReadingBatch(CharacterAgent.DisplayFrame frame,int count)
+        {
+            display=frame;
+            Count=count;
+            Template=new(Count,this);
+        }
+
+        internal ReadingBatch Tail(int count) => display!=null ? new(display,count) :
+            !changes.IsDefault ? new(changes.Slice(Count-count,count),sampledAt) :
+            new(values.Slice(Count-count,count));
+
+        // The first display and its initial events share one conversion.
+        Reading EventDelta.IFrozenReadings.At(int index) => display!=null
+            ? display.EventValue(display.Count*2-Count+index)
+            : !changes.IsDefault ? changes.ItemRef(index).ToReading(sampledAt) : values[index];
     }
 
-    internal readonly record struct Segment(ObservationEvent First, ReadingBatch? Batch)
+    // The queue copy belongs exclusively to this snapshot. Retained frames,
+    // retries and concurrent readers can all use it without returning a buffer.
+    internal sealed record Pending(ImmutableArray<Segment> Segments, long From, int Count)
     {
-        internal long Last => Batch==null ? First.Sequence : First.Sequence + Batch.Values.Length - 1;
-    }
-
-    // The worker never reads live history or mutable game objects. Expanding the
-    // frozen segments here keeps large panel connections off the simulation thread.
-    internal sealed record Pending(Segment[] Segments, long From, int Count)
-    {
-        internal EventDelta Expand(EventDelta delta)
-        {
-            var events = ImmutableArray.CreateBuilder<ObservationEvent>(Count);
-            foreach (var part in Segments)
-            {
-                if (part.Batch==null) { events.Add(part.First); continue; }
-                var templates=part.Batch.Templates;
-                int start = (int)Math.Max(0,From - part.First.Sequence);
-                for (int i=start; i<templates.Length; i++)
-                    events.Add(templates[i] with
-                    {
-                        Sequence=part.First.Sequence+i, Step=part.First.Step, Time=part.First.Time
-                    });
-            }
-            return delta with { Events = events.MoveToImmutable() };
-        }
+        internal EventDelta Expand(EventDelta delta) => new(Segments,From,Count,delta);
     }
 
     internal void ReserveReadings(int count)
@@ -109,12 +118,44 @@ internal sealed class Inbox
     private void Trim(long before)
     {
         while (history.Count > 0 && history.Peek().Last < before)
-            if (history.Dequeue().Batch!=null) batches--;
+            if (history.Dequeue().Grouped) batches--;
+    }
+
+    // Each noise is already observer-local. Store consecutive occurrences
+    // with the same timestamp together, without deduplicating them. Advance
+    // the cursor immediately so a later capacity increase cannot undo a gap.
+    internal void AddSound(long step,double time,Noise sound)
+    {
+        burst ??= new Noise[32];
+        if (burstCount!=0 && (burstStep!=step || burstTime!=time || burstCount==burst.Length))
+            FlushSounds();
+        burstStep=step;
+        burstTime=time;
+        burst[burstCount++]=sound;
+        written++;
+        earliest=Math.Max(earliest,written-capacity+1);
+    }
+
+    private void FlushSounds()
+    {
+        if (burstCount==0) return;
+        long first=Math.Max(written-burstCount+1,earliest);
+        int start=burstCount-1-(int)(written-first);
+        var head=new ObservationEvent(first,burstStep,burstTime,Change.Sound,Source.Hearing,Sound:burst![start]);
+        if (first==written) history.Enqueue(new(head));
+        else
+        {
+            history.Enqueue(new(head,burst.AsSpan(start+1,burstCount-start-1)));
+            batches++;
+        }
+        burstCount=0;
+        Trim(earliest);
     }
 
     internal void Add(ObservationEvent value)
     {
-        history.Enqueue(new(value with { Sequence = ++written },default));
+        FlushSounds();
+        history.Enqueue(new(value with { Sequence = ++written }));
         earliest = Math.Max(earliest,written - capacity + 1);
         Trim(earliest);
     }
@@ -126,32 +167,30 @@ internal sealed class Inbox
 
     internal void AddReadings(long step,double time,ReadingBatch batch)
     {
-        var values=batch.Values;
-        if (values.IsDefaultOrEmpty) return;
-        ReserveReadings(values.Length);
-        int discard = Math.Max(0,values.Length-capacity);
-        if (discard > 0)
-        {
-            values = values.Slice(discard,capacity);
-            batch = new(values);
-        }
+        if (batch.Count==0) return;
+        FlushSounds();
+        ReserveReadings(batch.Count);
+        int discard = Math.Max(0,batch.Count-capacity);
+        if (discard > 0) batch=batch.Tail(capacity);
         written += discard;
-        history.Enqueue(new(new(written+1,step,time,Change.Reading,values[0].Source),batch));
+        history.Enqueue(new(new(written+1,step,time,Change.Reading,batch.FirstSource),batch.Template));
         batches++;
-        written += values.Length;
+        written += batch.Count;
         earliest = Math.Max(earliest,written - capacity + 1);
         Trim(earliest);
     }
 
     internal (EventDelta Delta,long Through,Pending? Batch) Read()
     {
+        FlushSounds();
         long cursor = Interlocked.Read(ref delivered);
         long first = Math.Max(cursor + 1,earliest);
         Trim(first);
         if (cursor >= written) return (Empty,written,null);
         int count = (int)(written - first + 1);
         var delta = first > cursor + 1 ? new EventDelta([],cursor+1,first-1) : Empty;
-        if (batches > 0) return (delta,written,new(history.ToArray(),first,count));
+        if (batches > 0)
+            return (delta,written,new(ImmutableCollectionsMarshal.AsImmutableArray(history.ToArray()),first,count));
         var events = ImmutableArray.CreateBuilder<ObservationEvent>(count);
         foreach (var part in history) events.Add(part.First);
         return (delta with { Events = events.MoveToImmutable() },written,null);
@@ -172,12 +211,16 @@ internal sealed class Inbox
 internal readonly record struct Grant(ContactKey Key, CharacterRef Target, SensorKind Sensor);
 
 internal sealed record Delivery(ObservationFrame Frame, Inbox Inbox, long Through, ImmutableArray<Grant> Grants,
-    Inbox.Pending? Batch)
+    Inbox.Pending? Batch, CharacterAgent.DisplayFrame? Display = null)
 {
     public static Delivery Require(ControlSnapshot s) => s.Delivery ?? throw new InvalidOperationException("No observation");
     internal ObservationFrame Receive()
     {
-        var result = Batch == null ? Frame : Frame with { Delta = Batch.Expand(Frame.Delta) };
+        var result = Batch==null && Display==null ? Frame : Frame with
+        {
+            Display=Display?.Snapshot,
+            Delta=Batch?.Expand(Frame.Delta) ?? Frame.Delta
+        };
         Inbox.Acknowledge(Through);
         return result;
     }
@@ -277,15 +320,40 @@ internal class Single(ICharacterPolicy policy) : IPolicy<ControlSnapshot,Control
     }
 }
 
-internal sealed class Batch(IBatchCharacterPolicy policy) : Single(policy), IBatchPolicy<ControlSnapshot,ControlIntent>
+internal sealed class Batch(IBatchCharacterPolicy policy) : Single(policy), IBatchPolicy<ControlSnapshot,ControlIntent>,
+    IQueuedBatch<ControlSnapshot,ControlIntent>
 {
+    // Work owns all live slots through completion, including across cancellation
+    // and awaits. A failed translation faults the entire work before publication.
+    async ValueTask IQueuedBatch<ControlSnapshot,ControlIntent>.InferAsync(
+        Request<ControlSnapshot,ControlIntent>[] live, CancellationToken token)
+    {
+        foreach (var item in live) Delivery.Require(item.Observation);
+        token.ThrowIfCancellationRequested();
+        var frames = new ObservationFrame[live.Length];
+        for (int i=0;i<live.Length;i++) frames[i]=live[i].Observation.Delivery!.Receive();
+        var actions = await policy.DecideBatchAsync(ImmutableCollectionsMarshal.AsImmutableArray(frames),token)
+            .ConfigureAwait(false);
+        if (actions.Length!=live.Length) throw new InvalidOperationException("Batch size mismatch");
+        for (int i=0;i<live.Length;i++)
+        {
+            var item=live[i];
+            item.Action=item.Observation.Delivery!.Translate(item.Observation,actions.ItemRef(i));
+        }
+    }
+
     public async ValueTask<IReadOnlyList<ControlIntent>> DecideBatchAsync(IReadOnlyList<ControlSnapshot> values,CancellationToken token)
     {
-        var deliveries = values.Select(Delivery.Require).ToArray();
+        var deliveries = new Delivery[values.Count];
+        for (int i=0;i<deliveries.Length;i++) deliveries[i]=Delivery.Require(values[i]);
         token.ThrowIfCancellationRequested();
-        var actions = await policy.DecideBatchAsync([..deliveries.Select(d => d.Receive())],token).ConfigureAwait(false);
+        var frames = new ObservationFrame[deliveries.Length];
+        for (int i=0;i<frames.Length;i++) frames[i]=deliveries[i].Receive();
+        var actions = await policy.DecideBatchAsync(ImmutableCollectionsMarshal.AsImmutableArray(frames),token).ConfigureAwait(false);
         if (actions.Length != values.Count) throw new InvalidOperationException("Batch size mismatch");
-        return actions.Select((a,i) => deliveries[i].Translate(values[i],a)).ToArray();
+        var results = new ControlIntent[actions.Length];
+        for (int i=0;i<results.Length;i++) results[i]=deliveries[i].Translate(values[i],actions.ItemRef(i));
+        return results;
     }
 }
 

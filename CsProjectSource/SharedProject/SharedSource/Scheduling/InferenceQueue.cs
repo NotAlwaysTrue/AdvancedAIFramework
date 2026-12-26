@@ -51,6 +51,13 @@ internal sealed class GroupRequest<G, T, A>(IGroupPolicy<G, T, A> policy, GroupF
     }
 }
 
+// Only framework adapters can consume queue slots. External strategies get
+// immutable observations and must never see a request or its cancellation state.
+internal interface IQueuedBatch<T,A>
+{
+    ValueTask InferAsync(Request<T,A>[] live, CancellationToken token);
+}
+
 internal sealed class Request<T,A>(IPolicy<T,A> policy, long sequence, double expires, TimeSpan timeout)
     : Request(policy, sequence, expires, timeout)
 {
@@ -64,7 +71,9 @@ internal sealed class Request<T,A>(IPolicy<T,A> policy, long sequence, double ex
         var live = group.Cast<Request<T,A>>().Where(r => !Volatile.Read(ref r.Cancelled)).ToArray();
         if (live.Length == 0) return;
         token.ThrowIfCancellationRequested();
-        if (Policy is IBatchPolicy<T,A> batch)
+        if (Policy is IQueuedBatch<T,A> adapter)
+            await adapter.InferAsync(live, token).ConfigureAwait(false);
+        else if (Policy is IBatchPolicy<T,A> batch)
         {
             var results = await batch.DecideBatchAsync(live.Select(r => r.Observation).ToArray(), token)
                 .ConfigureAwait(false);

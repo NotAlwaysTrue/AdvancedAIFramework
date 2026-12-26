@@ -130,6 +130,8 @@ internal sealed partial class PerceptionCost
             }
             compareTargets=args.Length>=10 && args[9]=="1";
             compareRays=compareTargets || args.Length>=9 && args[8]=="1";
+            if (compareRays && AccessTools.Method(typeof(CharacterAgent),"ScanCharacters")!=null)
+                Hook(typeof(CharacterAgent),"ScanCharacters",nameof(ControlQuery));
             if (compareTargets)
             {
                 Hook(typeof(CharacterAgent),"CanSeeCharacter",nameof(CompareTargetStart));
@@ -141,7 +143,13 @@ internal sealed partial class PerceptionCost
         }
         else if (args.Length>=8 && args[7]=="1")
         {
-            fullRay=AccessTools.Method(typeof(CharacterAgent),"SightClear").CreateDelegate<RayTest>();
+            var world=AccessTools.Method(typeof(CharacterAgent),"WorldSightClear");
+            fullRay=(world ?? AccessTools.Method(typeof(CharacterAgent),"SightClear")).CreateDelegate<RayTest>();
+            if (world!=null)
+            {
+                CheckRayFallbacks();
+                Hook(typeof(CharacterAgent),"LocalSightClear",nameof(LocalStart));
+            }
             Hook(typeof(CharacterAgent),"SightClear",nameof(VerifyStart),nameof(VerifyFinish));
             Hook(typeof(CharacterAgent),"BlocksRay",nameof(CandidateStart),nameof(CandidateFinish));
         }
@@ -273,10 +281,10 @@ internal sealed partial class PerceptionCost
         }
         if (fullRay!=null)
         {
-            log($"RAYS checked={checkedRays} candidates={testedCandidates} blocked={blockedRays} mismatches={rayErrors}");
+            log($"RAYS checked={checkedRays} local={localRays} candidates={testedCandidates} blocked={blockedRays} mismatches={rayErrors}");
             if (checkedRays==0 || testedCandidates==0 || blockedRays==0 || rayErrors!=0)
                 throw new Exception("Incomplete or inconsistent ray validation");
-            checkedRays=testedCandidates=blockedRays=rayErrors=0;
+            checkedRays=localRays=testedCandidates=blockedRays=rayErrors=0;
         }
         if (details!=null) WriteDetail();
         if (itemFrames!=null) WriteItems();

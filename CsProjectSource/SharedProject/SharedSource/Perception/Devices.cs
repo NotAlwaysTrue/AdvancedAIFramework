@@ -7,6 +7,8 @@ using HarmonyLib;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using RoomStatus = AdvancedAIFramework.Contracts.MonitorRow;
 using X = Microsoft.Xna.Framework.Vector2;
 
 namespace AdvancedAIFramework.Navigation;
@@ -103,7 +105,13 @@ public sealed partial class CharacterAgent
     // Freeze the small numeric room snapshot at observation time. Only build
     // the full public array if this exact frame is delivered or compared as a
     // set. Different observers may hold different revisions within one step.
-    internal readonly record struct RoomStatus(string Room,int Oxygen,int Water);
+    // A changed slot owns just its label and number. Retaining a small delta
+    // must not retain a full monitor frame while a slow worker catches up.
+    internal readonly record struct MonitorSample(string Room,int Value,bool Water)
+    {
+        internal Reading ToReading(long step) =>
+            new(Source.Monitor,Room,Water ? "water" : "oxygen",Value.ToString(invariant),step);
+    }
     internal sealed class DisplayFrame(ImmutableArray<RoomStatus> rooms,long step)
     {
         // Keep at most one replacement interval over an immutable baseline.
@@ -140,25 +148,41 @@ public sealed partial class CharacterAgent
             return ref baseline.ItemRef(index);
         }
 
-        private ImmutableArray<Reading> values;
-        internal ImmutableArray<Reading> Values
+        private MonitorSnapshot? snapshot;
+        // One compact, current-only table for all recipients. A sparse frame
+        // must not expose the superseded rows under its patch to the contract.
+        internal MonitorSnapshot Snapshot
         {
             get
             {
-                if (!values.IsDefault) return values;
-                var result=ImmutableArray.CreateBuilder<Reading>(Count*2);
-                for (int i=0;i<result.Capacity;i++) result.Add(At(i));
-                return values=result.MoveToImmutable();
+                if (Volatile.Read(ref snapshot) is { } ready) return ready;
+                var rows=baseline;
+                if (!patch.IsEmpty)
+                {
+                    var copy=baseline.ToArray();
+                    patch.AsSpan().CopyTo(copy.AsSpan(offset));
+                    rows=ImmutableCollectionsMarshal.AsImmutableArray(copy);
+                }
+                var next=new MonitorSnapshot(rows,step);
+                return Interlocked.CompareExchange(ref snapshot,next,null) ?? next;
             }
         }
 
-        internal Reading At(int index)
+        internal ImmutableArray<Reading> Values => Snapshot.Values;
+
+        internal MonitorSample Sample(int index)
         {
             ref readonly var state=ref Room(index/2);
-            return (index&1)==0
-                ? new(Source.Monitor,state.Room,"oxygen",state.Oxygen.ToString(invariant),step)
-                : new(Source.Monitor,state.Room,"water",state.Water.ToString(invariant),step);
+            bool water=(index&1)!=0;
+            return new(state.Room,water ? state.Water : state.Oxygen,water);
         }
+
+        internal Reading At(int index) => Sample(index).ToReading(step);
+
+        // Delivery normally prepares the snapshot first. For a delayed or
+        // clipped batch, convert just the requested slots of the old revision.
+        internal Reading EventValue(int index) =>
+            Volatile.Read(ref snapshot) is { } ready ? ready.At(index) : At(index);
     }
 
     // Only a fully self-contained display can share the immutable room values.
@@ -169,30 +193,47 @@ public sealed partial class CharacterAgent
         private readonly List<RoomStatus> rooms = [];
         private readonly DisplayChanges changes = new();
         private Inbox.ReadingBatch? initial, updates;
-        internal Inbox.ReadingBatch Initial => initial ??= new(Frame.Values);
+        internal Inbox.ReadingBatch Initial => initial ??= new(Frame);
         internal Inbox.ReadingBatch? Updates => changes.All ? Initial :
-            changes.Indices.Count==0 ? null : updates ??= new(changes.Select(Frame));
+            changes.Indices.Count==0 ? null : updates ??= new(changes.Select(Frame),step);
         private long step = -1;
         internal long Revision { get; private set; }
         internal DisplayFrame Frame { get; private set; } = new([], -1);
 
         internal void Sample(Submarine vessel,long now)
         {
+            if (rooms.Capacity==0)
+            {
+                int count=0;
+                foreach (var room in Hull.HullList)
+                    if (room.Submarine==vessel && !room.Removed) count++;
+                rooms.EnsureCapacity(count);
+            }
+            // Match the existing rows in place. Never keep a span across a
+            // resize, and still check every current value for each operator.
+            var existing=CollectionsMarshal.AsSpan(rooms);
             int index = 0;
             int first=int.MaxValue, last=-1;
             foreach (var room in Hull.HullList)
             {
                 if (room.Submarine != vessel || room.Removed) continue;
-                var value = new RoomStatus(room.RoomName,(int)room.OxygenPercentage,WaterDetector.GetWaterPercentage(room));
-                if (index == rooms.Count)
+                string name=room.RoomName;
+                int oxygen=(int)room.OxygenPercentage;
+                int water=WaterDetector.GetWaterPercentage(room);
+                if (index < existing.Length)
                 {
-                    rooms.Add(value);
+                    ref var previous=ref existing[index];
+                    if (previous.Oxygen!=oxygen || previous.Water!=water || previous.Room!=name)
+                    {
+                        previous=new(name,oxygen,water);
+                        if (first>index) first=index;
+                        last=index;
+                    }
                 }
-                else if (rooms[index] != value)
+                else
                 {
-                    rooms[index] = value;
-                    if (first>index) first=index;
-                    last=index;
+                    existing=default;
+                    rooms.Add(new(name,oxygen,water));
                 }
                 index++;
             }
@@ -209,8 +250,14 @@ public sealed partial class CharacterAgent
         internal static void Prepare()
         {
             var screen=new DirectDisplay();
+            // The world scan cannot be invoked here. Compile it and the
+            // water getter without running either against a live submarine.
+            RuntimeHelpers.PrepareDelegate((Action<Submarine,long>)screen.Sample);
+            RuntimeHelpers.PrepareDelegate((Func<Hull,int>)WaterDetector.GetWaterPercentage);
             var sink=new Inbox();
+            // Two rooms ensure that a one-room edit takes the narrow patch path.
             screen.rooms.Add(new("",0,0));
+            screen.rooms.Add(new("other",0,0));
             screen.Publish(0,0,0);
             sink.AddReadings(0,0,screen.Initial);
             screen.rooms[0]=new("",1,0);
@@ -225,7 +272,7 @@ public sealed partial class CharacterAgent
             var next=Frame.Freeze(rooms,now,first,last);
             if (last>=0 || Frame.Count!=rooms.Count)
             {
-                changes.Compare(Frame,next);
+                changes.Compare(Frame,next,first,last);
                 Revision++;
             }
             initial = updates = null;
@@ -241,11 +288,13 @@ public sealed partial class CharacterAgent
     {
         private readonly HashSet<string> names = new(StringComparer.Ordinal);
         private readonly HashSet<string> duplicates = new(StringComparer.Ordinal);
-        private readonly HashSet<Reading> previous = [];
+        private readonly HashSet<MonitorSample> previous = [];
         internal readonly List<int> Indices = [];
         internal bool All { get; private set; }
 
-        internal void Compare(DisplayFrame old,DisplayFrame next)
+        // Sample has already checked every row. If the layout size is
+        // unchanged, only slots inside its changed interval can differ.
+        internal void Compare(DisplayFrame old,DisplayFrame next,int first=0,int last=int.MaxValue)
         {
             Indices.Clear();
             All=old.Count==0;
@@ -253,7 +302,8 @@ public sealed partial class CharacterAgent
             bool ambiguous=false;
             if (!layout)
             {
-                for (int i=0;i<next.Count;i++)
+                int end=Math.Min(last,next.Count-1);
+                for (int i=first;i<=end;i++)
                 {
                     ref readonly var before=ref old.Room(i);
                     ref readonly var after=ref next.Room(i);
@@ -267,6 +317,7 @@ public sealed partial class CharacterAgent
             if (layout)
             {
                 names.Clear();
+                names.EnsureCapacity(next.Count);
                 duplicates.Clear();
                 for (int i=0;i<next.Count;i++)
                 {
@@ -274,23 +325,23 @@ public sealed partial class CharacterAgent
                     if (!names.Add(label)) duplicates.Add(label);
                 }
             }
-            if (!All && (layout || ambiguous)) CompareSet(old.Values,next.Values);
+            if (!All && (layout || ambiguous)) CompareSet(old,next);
         }
 
-        private void CompareSet(ImmutableArray<Reading> old,ImmutableArray<Reading> next)
+        private void CompareSet(DisplayFrame old,DisplayFrame next)
         {
             Indices.Clear();
-            foreach (var value in old) previous.Add(value with { Step=0 });
-            for (int i=0;i<next.Length;i++)
-                if (!previous.Contains(next[i] with { Step=0 })) Indices.Add(i);
+            for (int i=0;i<old.Count*2;i++) previous.Add(old.Sample(i));
+            for (int i=0;i<next.Count*2;i++)
+                if (!previous.Contains(next.Sample(i))) Indices.Add(i);
             previous.Clear();
         }
 
-        internal ImmutableArray<Reading> Select(DisplayFrame frame)
+        internal ImmutableArray<MonitorSample> Select(DisplayFrame frame)
         {
-            var result=ImmutableArray.CreateBuilder<Reading>(Indices.Count);
-            foreach (int i in Indices) result.Add(frame.At(i));
-            return result.MoveToImmutable();
+            var result=new MonitorSample[Indices.Count];
+            for (int i=0;i<result.Length;i++) result[i]=frame.Sample(Indices[i]);
+            return ImmutableCollectionsMarshal.AsImmutableArray(result);
         }
     }
 

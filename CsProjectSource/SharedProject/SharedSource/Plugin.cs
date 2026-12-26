@@ -12,7 +12,7 @@ public partial class Plugin : IBarotraumaPlugin
     private readonly Harmony harmony = new("AdvancedAIFramework.CharacterControl");
     private IDebugConsole console = null!;
     private ISimpleHookService hooks = null!;
-    private static readonly string[] Commands = ["aaf_list", "aaf_status", "aaf_stats", "aaf_info", "aaf_pause", "aaf_resume", "aaf_combat"];
+    private static readonly string[] Commands = ["aaf_list", "aaf_status", "aaf_stats", "aaf_info", "aaf_pause", "aaf_resume", "aaf_combat", "aaf_jit"];
     private GameSession? current;
     private VanillaNavigationService? vanilla;
     private VanillaPathFinder? pathFinder;
@@ -33,7 +33,6 @@ public partial class Plugin : IBarotraumaPlugin
         console = PluginServiceProvider.GetService<IDebugConsole>();
         hooks = PluginServiceProvider.GetService<ISimpleHookService>();
         InitProjectSpecific();
-        CharacterAgent.PrepareDisplays();
         AgentRuntime.Registry.Authority = Authority;
         AgentRuntime.Registry.ValidTarget = obj => obj is not Entity { Removed: true };
         AgentRuntime.Registry.Log = message => console.AddWarning(message);
@@ -57,6 +56,7 @@ public partial class Plugin : IBarotraumaPlugin
             console.RegisterCommand(name, name + (name switch
                 {
                     "aaf_combat" => " <binding id> [on|off]",
+                    "aaf_jit" => " [status|on|off]",
                     "aaf_info" or "aaf_pause" or "aaf_resume" => " <id>",
                     _ => ""
                 }),
@@ -66,6 +66,8 @@ public partial class Plugin : IBarotraumaPlugin
 #endif
                 );
         }
+        AgentRuntime.Warmup.Start(SaveUtil.DefaultSaveFolder,Environment.GetEnvironmentVariable(Runtime.JitWarmup.Variable),
+            message=>console.AddWarning(message));
         console.NewMessage("[AdvancedAIFramework] Loaded", Color.Lime);
     }
 
@@ -143,7 +145,14 @@ public partial class Plugin : IBarotraumaPlugin
                         (a.Context.GroupId is long groupId ? $" group=#{groupId}" : ""));
                 break;
             case "aaf_status":
-                console.NewMessage($"Active={AgentRuntime.IsRunning} {AgentRuntime.Metrics} {AgentRuntime.Options}");
+                console.NewMessage($"Active={AgentRuntime.IsRunning} {AgentRuntime.Metrics} {AgentRuntime.Options} {AgentRuntime.JitWarmupStatus}");
+                break;
+            case "aaf_jit":
+                if (args.Length==1 && Runtime.JitWarmup.Parse(args[0]) is bool enabled)
+                    AgentRuntime.Warmup.Configure(enabled,message=>console.AddWarning(message));
+                else if (args.Length>1 || args.Length==1 && !args[0].Equals("status",StringComparison.OrdinalIgnoreCase))
+                { console.AddWarning("aaf_jit [status|on|off]"); return; }
+                console.NewMessage(AgentRuntime.JitWarmupStatus);
                 break;
             case "aaf_stats":
                 console.NewMessage(AgentRuntime.Metrics.ToString());
@@ -181,6 +190,7 @@ public partial class Plugin : IBarotraumaPlugin
 
     public void Dispose()
     {
+        AgentRuntime.Warmup.Enable(false);
         hooks.DeregisterHook<PluginRoundStartedDelegate>(Start);
         hooks.DeregisterHook<PluginGameModeUpdateDelegate>(Update);
         hooks.DeregisterHook<PluginRoundEndedDelegate>(End);

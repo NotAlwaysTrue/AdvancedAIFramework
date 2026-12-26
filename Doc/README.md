@@ -133,10 +133,19 @@ Run these commands in the local single-player or server console.
 | Command | Result |
 |---|---|
 | `aaf_list` | Lists group and binding IDs, membership, owners, target types, reference tags and states. |
-| `aaf_status` | Shows the round, simulation time, runtime settings and queue status. |
+| `aaf_status` | Shows the round, simulation time, runtime settings, queue and JIT warmup status. |
+| `aaf_jit [status\|on\|off]` | Shows JIT warmup progress or changes and saves the local setting. |
 | `aaf_stats` | Shows global, group and binding counters and timings. |
 | `aaf_info <id>` | Shows binding or group details and the last error or skip reason. |
 | `aaf_pause <id>` | Cancels outstanding requests and pauses the agent or group. |
 | `aaf_resume <id>` | Resumes the agent or group and collects a fresh observation. |
 
 Code can inspect the same information through `AgentRuntime.List()`, `AgentRuntime.Find(id)`, `AgentRuntime.Metrics` and the handle's `Metrics` property. Global counters span all rounds since the plugin loaded.
+
+### JIT warmup
+
+Warmup is enabled by default. During plugin initialization, a single background task prepares contact loss, instrument displays, sight checks and event delivery. It uses private sample data and never sends events to policies. Gameplay can start before preparation finishes.
+
+Use `aaf_jit status` or `AgentRuntime.JitWarmupStatus` to check progress. `workerMs` measures elapsed time in preparation stages. A `partial` result names the first failed stage. Normal gameplay continues in that case.
+
+`aaf_jit off` lets the current stage finish and skips pending stages. It cannot undo compiled code. `aaf_jit on` resumes unfinished work. Both commands save the preference in `AdvancedAIFramework/jit-warmup.txt` under the game's local save directory. For a cold run, set `AAF_JIT_WARMUP=0` before starting a fresh process. Values `1` and `0` override the saved startup preference without rewriting it. The client and dedicated server each use their local setting.

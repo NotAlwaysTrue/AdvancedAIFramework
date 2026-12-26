@@ -92,8 +92,8 @@ public sealed partial class CharacterAgent
         sounds = currentSounds.Count == 0 ? [] : [..currentSounds];
     }
 
-    private void RecordSound(Noise sound) => inbox!.Add(new(0,AgentRuntime.Registry.Step,
-        AgentRuntime.Registry.Time,Change.Sound,Source.Hearing,Sound:sound));
+    private void RecordSound(Noise sound) =>
+        inbox!.AddSound(AgentRuntime.Registry.Step,AgentRuntime.Registry.Time,sound);
 
     // Hook the actual launch, not the trigger or the weapon's AI range increase (which can be a dry fire).
     [HarmonyPatch(typeof(Projectile),nameof(Projectile.Shoot))]

@@ -125,12 +125,20 @@ foreach ($flag in 'true','false') {
     dotnet build "$trial/Comparison" -c Release -p:WithFramework=$flag
     if ($LASTEXITCODE) { throw 'Comparison build failed' }
 }
+# Use a fresh name for each build. Do all building before timing starts.
+$label = 'SightRelease'
+$frozen = New-Item -ItemType Directory "$trial/Builds/$label" -ErrorAction Stop
+Copy-Item filelist.xml,PluginInfo.xml $frozen.FullName
+New-Item -ItemType Directory "$frozen/bin" | Out-Null
+Copy-Item bin/Windows "$frozen/bin/" -Recurse
 $captures = foreach ($variant in 'Native','On','Fixed') {
-    & "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 600 -CostSteps 2880 -CostCompare $variant | Out-Host
+    $settings = @{}
+    if ($variant -eq 'On') { $settings.CostBuild = $label }
+    & "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 600 -CostSteps 2880 -CostCompare $variant @settings | Out-Host
     $tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
     "$trial/$tag"
 }
-python "$trial/CompareFramework.py" @captures
+python "$trial/CompareFramework.py" --strict @captures
 ~~~
 
 Use CompareFramework.py with MeasureTrace.py and MeasureScheduling.py in the same directory and
@@ -138,9 +146,190 @@ NumPy 1.22 or newer. The metrics files contain microseconds except for step numb
 CPU percent and the filter flag. The matched rows use the same six-step indices in every run. Exclude
 waves with identified build CPU activity, average external load at least 25%, or peak external load at
 least 35% in an update or its full interval. Unclassified host activity still contributes to external
-load. Report the retained count alongside unfiltered results. Match load and reverse test order on
+load. With --strict, any CPU activity of another Barotrauma client, DedicatedServer, or unclassified
+dotnet host anywhere in the period also excludes that wave. Python processes (including pythonw,
+PyPy and py) are checked across all CPUs as well. Rebuild Trace to generate both othergame and
+python CSVs. Run analysis after the measurement. Older traces without these files cannot prove
+strict isolation. Check BUILD hashes for the framework, contracts, map and probe. Use the same
+On probe across releases and the same unloaded probe for Native and Fixed. The main column covers
+the plugin update and shot callback. Sight is nested in plugin time. Controller and input hooks are
+outside main. Report the retained count alongside unfiltered results. Match load and reverse test order on
 replication. The observed game time covers GameScreen.Update including fixture shots, excluding
 rendering and the pre-update driver.
+
+#### Fixed CPU placement and draw cadence
+
+These switches apply only to an isolated comparison client. Pick a logical
+processor for the simulation thread and a nonempty mask for other game
+threads on different physical cores. Exclude the simulation core's SMT sibling.
+Verify the topology on the test host first. The example assumes paired logical
+processors 0–15. It uses 14 for simulation and 2, 4, 6, 8, 10, 12 for workers.
+
+~~~powershell
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 480 -CostSteps 2400 -CostCompare On -CostCycleAll -CostMainCpu 14 -CostWorkerMask 0x1554 -CostDrawEvery 6
+$tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+python Verification/Windows/CompareFramework.py --strict --main-cpu 14 --worker-mask 0x1554 "$trial/$tag"
+~~~
+
+Use the same settings for Native and On. The probe sets affinity at the start
+of warm-up and refreshes individual thread masks 60 steps before measurement.
+New threads can inherit the process mask. The analyzer checks ETW slices and
+drops each six-step period containing a placement violation. Inspect ready
+time separately because higher-priority tasks and interrupts can still run
+on the pinned processor. No priorities or other processes are changed.
+
+Omit `-CostDrawEvery` to preserve normal drawing. Zero suppresses the
+`GameMain.Draw` body during warm-up and measurement. A positive value sets
+a maximum of one draw in each group of that many simulation steps. It must
+divide both lengths. Missed draws are never replayed. Check the DRAW line
+for actual execution count, allocated bytes and elapsed QPC ticks. Do not
+pool different cadences or interpret draw-suppressed runs as frame rates.
+
+Add `-CostPhases` to both enabled builds to time each sight pass and shot
+callback using the same QPC clock as the scheduler. The probe preallocates
+its log and writes `-phases.csv` after the last step. CompareFramework reads
+this file automatically. It checks timing totals, counts, ordering and
+containment against the step log. Keep this file when copying a capture.
+
+* `main_no_ready` removes the non-GC ready time in both plugin and shot
+  windows. Older captures can subtract only `plugin_ready`.
+* `main_residual` and `sight_residual` remove the union of off-CPU time
+  and CLR pauses. The nested sight time is already in the plugin update.
+* With fixed placement, `main_irq` and `sight_irq` count the union of
+  DPC and ISR on the selected processor while the thread is scheduled
+  outside GC. Use `main_net` and `sight_net` only on rows that passed the
+  placement check. These estimates subtract the corresponding interrupt
+  time from the residual. Report the original elapsed times too.
+
+Use `-CostVerifyRays` with a separate On comparison to check every visibility
+ray against a full world cast in the same physics state. The VERIFY line
+reports comparison count, successful intact-wall shortcuts and mismatches.
+Keep verification, allocation tracing and per-ray diagnostics out of formal timings.
+
+#### Reading events and visibility
+
+The On comparison policy visits every event via `foreach (var e in frame.Delta)`.
+EVENTS counts deliveries including warm-up, monitor events and bytes allocated inside
+Pending.Expand on the worker. Shared template construction is charged to the worker
+that initializes it. PROCESS reports the approximate process-wide allocation delta
+and generation collection counts **excluding** warm-up. Collection counts include
+higher generations. Use the GC trace for pauses overlapping Update. Keep probe,
+contract and map hashes fixed when comparing AAF builds.
+
+Use -CostSightTrace in a separate On comparison to count calls to CanSeeCharacter,
+SightClear, LocalSightClear, WorldSightClear and BlocksRay. The scans column is
+available without detailed tracing. Compare the same six-step phases because
+reviews and new target discovery have different schedules. Never pool per-ray
+instrumentation with timing runs. Use -CostVerifyRays separately for correctness.
+
+To compare the dense review threshold in a single process, add -CostCompareReview to
+an On run with both warm-up and measurement in multiples of 48, for example 480
+and 2400 steps. Keep the detailed traces off. Run
+`python Verification/Windows/CompareReview.py "$trial/$tag"` on its capture.
+Each 48-step cycle uses the third, first, first and third uncached ray respectively
+as the query trigger in four consecutive 12-step blocks. This diagnostic only
+overrides the threshold when a dense review is eligible. It preserves each
+observer's current visibility checks, discovery schedule and device inputs.
+The report discards an entire cycle if any step fails strict filtering. It shows
+the mean difference and a paired 95% bootstrap interval resampling complete
+cycles, plus separate empirical P99 values. Do not pool these runs with regular
+On timings.
+
+#### Sight review and volley diagnostics
+
+Build and copy both versions of the comparison plugin and the trace collector before testing.
+Use the same probe and frozen client/contract pair for every repetition of one arm. Add
+`-CostVolley` to all arms to record round creation, loading with aim input, gun use, removal
+and the update windows of the map and characters. The use column excludes the nested AAF
+shot callback. The analyzer validates counts, order and containment before subtracting it.
+The `*_net` columns exclude the union of thread descheduling, CLR pauses and pinned-CPU
+interrupts. `misc_net` is the remainder after the AAF update, shot callback, volley sections,
+map and characters. Percentiles of these components need not sum to the step percentile.
+With a fixed positive draw interval the draw CSV records the preceding step, duration window
+and allocated bytes. Check the actual cadence and work before comparing runs.
+
+For a **separate diagnostic** process, add `-CostReviewStacks` to an On run with `-CostPhases`.
+Optionally add `-CostReviewDetail` to time nested methods. This changes the code being profiled.
+Use ordinary comparison runs for latency. Select a performance core and disjoint worker mask
+from the current machine topology. The values in this example apply only to a test host where
+CPU 15 has CPU 14 as its sibling and the worker CPUs are 2, 4, 6, 8, 10 and 12.
+
+~~~powershell
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 480 -CostSteps 1920 -CostCompare On -CostCycleAll -CostPhases -CostVolley -CostMainCpu 15 -CostWorkerMask 0x1554 -CostDrawEvery 0 -CostReviewStacks -CostReviewDetail
+$tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+python Verification/Windows/MeasureReview.py "$trial/$tag" --cpu 15 --mask 0x1554
+~~~
+
+The review CSV records exclusive ticks and call counts for each scan. Scan includes candidate
+enumeration, eligibility, contact updates and expiry. Filter covers the visual eligibility test,
+Body includes silhouette selection, and Index and Disabled cover section lookup and damage checks.
+The inner CSV retains nested spans for up to 96 slow scans. The callers file contains representative
+warm-up chains. Only the profile CSV records actual sampled execution, restricted to the trial
+simulation thread. The collector resolves JIT ranges and selected runtime modules in memory.
+Unresolved frames are marked with a question mark. A missing sample cannot identify the cause
+of a short interval. No raw instruction addresses are exported.
+
+The ordinary recorder counts rows using ReadingCount where supported, falling back to Readings.Length
+on old contracts. Add `-CostFullReadings` to both On variants in a separate run to force the recorder
+to request the complete table on the policy worker. This also checks the compatibility path.
+
+For a targeted cold-path diagnostic, combine `-CostContactLoss`, `-CostClrTrace` and `-CostPhases`
+on the surge fixture. On measured step 4 and every 120 steps after that, four test characters
+are hidden from the plugin for a single update. The probe restores the flags it set, then checks
+the recorder for loss events. Join main-thread JIT starts and method loads to scan intervals in
+the same run. Keep these synthetic losses separate from ordinary latency comparisons.
+
+To isolate JIT warmup, run that diagnostic twice in fresh processes with identical AAF and probe
+hashes. Set the launching shell's `$env:AAF_JIT_WARMUP` to `'0'` for the first process and `'1'` for
+the second. Restore the previous value afterwards. Confirm `WARMUP JIT=off stages=0/4` and
+`WARMUP JIT=ready stages=4/4` in the two trial logs, and check that both report `LOSS` events.
+Disabling warmup in an existing process cannot reverse earlier compilations. The fixture's
+`-CostWarmup` controls simulation steps before timing and is independent of the JIT option.
+
+#### Direct display startup
+
+Add -CostCycleAll to each comparison run for simultaneous power loss and recovery on all 32 panels.
+With a 480-step warm-up the first measured power-up is row 31. Power is then off on rows 151–168,
+repeating every 300 steps. Check MEASURE, AAF frames and readings for equal workloads across On runs.
+Check that the specific rows of interest survived strict filtering. Align periods before computing
+quantiles, including when comparing startup and reconnection separately.
+
+The compare CSV records plugin_qpc, plugin duration (QPC ticks) and plugin_bytes on the simulation
+thread. CompareFramework.py reports plugin_gc, plugin_ready, plugin_wait and plugin_residual in
+microseconds. These apply only to the plugin update. The shot callback is measured separately.
+The residual removes the union of off-CPU and GC intervals. It still includes compilation on the thread.
+
+For a separate On diagnostic run add -CostClrTrace to record allocation samples, GC initiator threads
+and simulation-thread JIT and load events in the origins CSV. Use -CostDisplayTrace for the same CLR
+events plus nested display timings and thread allocation deltas around the first power-up and recovery.
+Patching those methods can trigger early compilation. Compare first-use JIT using -CostClrTrace alone.
+Nested durations and byte counts overlap, and allocation ticks identify samples, not exact totals.
+Use neither diagnostic flag in final comparison runs.
+
+Use `-CostAllocationTrace` on a separate On run to reconcile the process counter
+with allocations on the simulation thread. It enables the CLR trace and records
+draw, inbox read, sound burst flush, compact display freeze (full display construction on older builds), delivery, expansion and
+template spans in a preallocated buffer. Only flushes with nonzero allocation
+are recorded. The trace rejects a full buffer that would drop samples. For a copied
+trial log supply `--log PATH` to the analyzer.
+
+~~~powershell
+& "$trial/Compat.ps1" -Mode perceptioncost -Cost surge -CostProfile -CostTrace -CostScheduling -CostRepeats 1 -CostWarmup 480 -CostSteps 2400 -CostCompare On -CostCycleAll -CostAllocationTrace
+$tag = (Get-Content "$trial/Game/trial.log" -First 1).Split()[1]
+python Verification/Windows/MeasureAllocations.py "$trial/$tag"
+~~~
+
+The byte totals cover all measured steps, including intervals between updates.
+Discard contaminated captures when comparing these totals. Simulation includes
+Update and the intervals between updates. The other-thread estimate subtracts
+simulation from the approximate process counter. Receive includes Expand.
+Expand includes template preparation. Snapshot and burst union bytes include
+flushes that happen before the read and count nested flushes only once.
+Use the same pinning settings in both runs. The analyzer reads the PIN lines.
+These spans exclude warm-up, while the EVENTS log also counts warm-up.
+GC request attribution uses the requesting thread and matching clock interval.
+Allocation samples show types and counts. Neither identifies the specific
+allocation responsible for a pause. Keep this probe out of timing comparisons.
 
 #### Measuring inference and processor activity together
 
@@ -186,11 +375,11 @@ The collector also saves anonymous scheduled intervals of known build tools in `
 
 #### Comparing visibility paths
 
-For a paired comparison add -CostCompareRays to -CostProfile and use a multiple of 48 measured steps. Four consecutive 12-step blocks run full queries, candidate checks, candidate checks and full queries. Each block covers three volleys and two decisions in surge. The full path clears the candidate before every segment in the same build. Pass --profile to MeasurePerception.py to join the files and summarize each path separately. Episodes such as the first monitor start still occur on a single step.
+For a paired comparison add -CostCompareRays to -CostProfile and use a multiple of 48 measured steps. Four consecutive 12-step blocks run full queries, candidate checks, candidate checks and full queries. Each block covers three volleys and two decisions in surge. The full path clears the candidate before every segment and disables the local fixture query in the same build. Pass --profile to MeasurePerception.py to join the files and summarize each path separately. Episodes such as the first monitor start still occur on a single step.
 
-Use -CostCompareTargets in place of -CostCompareRays to retain the within-target optimization and compare clearing the candidate at each character against retaining it for one synchronous pass. The full_ray column marks the control blocks in either comparison. MeasurePerception.py --profile labels the paths according to the COMPARE log entry.
+Use -CostCompareTargets in place of -CostCompareRays to retain the within-target optimization and compare clearing the candidate at each character against retaining it for one synchronous pass. Both paths in the target comparison disable the local query. The full_ray column marks the control blocks in either comparison. MeasurePerception.py --profile labels the paths according to the COMPARE log entry.
 
-CostVerifyRays repeats each segment using the full world query with no candidate. Require nonzero checked and blocked counts and zero mismatches on the RAYS line. These checks include warm-up and are excluded from performance comparisons.
+CostVerifyRays repeats each segment using the full world query with no candidate. On builds with the local query, require RAY FALLBACK for sensors, out-of-bounds endpoints, a local wall and overflow. In surge require nonzero checked, local and blocked counts and zero mismatches on the RAYS line. These checks include warm-up and are excluded from performance comparisons.
 
 To recompute percentiles from the original per-step CSV files, supply the tagged logs in their staging directory. One row is written for each crew size and repetition. The script checks step counts and simulation timing coverage.
 

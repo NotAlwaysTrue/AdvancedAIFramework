@@ -7,6 +7,9 @@ namespace AdvancedAIFramework.API;
 public static class AgentRuntime
 {
     internal static readonly AgentRegistry Registry = new();
+    internal static readonly JitWarmup Warmup = new();
+    /// <summary>Local preparation progress. Normal gameplay never waits for this worker.</summary>
+    public static string JitWarmupStatus => Warmup.Status;
     public static bool IsRunning => Registry.Active && Registry.Authority();
     public static RuntimeMetrics Metrics => Registry.Metrics;
     public static RuntimeOptions Options => Registry.Queue.Options;

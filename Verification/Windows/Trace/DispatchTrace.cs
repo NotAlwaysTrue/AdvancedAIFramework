@@ -13,6 +13,10 @@ internal sealed class DispatchTrace
     private readonly Dictionary<int,string> names=new();
     private readonly HashSet<int> compilers=new();
     private readonly HashSet<int> hosts=new();
+    private readonly HashSet<int> otherGames=new();
+    private readonly HashSet<int> python=new();
+    private readonly List<(long Start,long End,int Cpu)> pythonCpu=new();
+    private readonly List<(long Start,long End,int Cpu)> gameNoise=new();
     private readonly List<(long Start,long End,int Cpu,bool Host)> buildCpu=new();
     private static readonly HashSet<string> buildTools=new(StringComparer.OrdinalIgnoreCase)
     {
@@ -25,6 +29,13 @@ internal sealed class DispatchTrace
         names[id]=name;
         if (name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) name=name[..^4];
         hosts.Remove(id);
+        if (id!=pid && (name.StartsWith("python",StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith("pypy",StringComparison.OrdinalIgnoreCase) || name.Equals("py",StringComparison.OrdinalIgnoreCase)))
+            python.Add(id);
+        else python.Remove(id);
+        if (id!=pid && (name.Equals("Barotrauma",StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("DedicatedServer",StringComparison.OrdinalIgnoreCase))) otherGames.Add(id);
+        else otherGames.Remove(id);
         bool managed=name.Equals("dotnet",StringComparison.OrdinalIgnoreCase);
         if (managed && !buildHost && id!=pid && id!=Environment.ProcessId) hosts.Add(id);
         if (id!=pid && id!=Environment.ProcessId && (buildTools.Contains(name) || managed && buildHost)) compilers.Add(id);
@@ -114,6 +125,8 @@ internal sealed class DispatchTrace
                 Add(end,end-prev.Start,cpu,0);
                 if (compilers.Contains(from)) buildCpu.Add((prev.Start,end,cpu,false));
                 else if (hosts.Contains(from)) buildCpu.Add((prev.Start,end,cpu,true));
+                if (python.Contains(from)) pythonCpu.Add((prev.Start,end,cpu));
+                if (otherGames.Contains(from)) gameNoise.Add((prev.Start,end,cpu));
                 if (from==pid) game.Add((prev.Start,end,cpu,old,e.OldThreadPriority));
             }
         }
@@ -148,13 +161,24 @@ internal sealed class DispatchTrace
             f.WriteLine("start,end,cpu,host");
             foreach (var e in buildCpu) f.WriteLine($"{e.Start},{e.End},{e.Cpu},{(e.Host ? 1 : 0)}");
         }
+        // Other clients or servers can contend on any processor. Keep no identifiers.
+        using (var f=new StreamWriter(prefix+"-othergame.csv"))
+        {
+            f.WriteLine("start,end,cpu");
+            foreach (var e in gameNoise) f.WriteLine($"{e.Start},{e.End},{e.Cpu}");
+        }
+        using (var f=new StreamWriter(prefix+"-python.csv"))
+        {
+            f.WriteLine("start,end,cpu");
+            foreach (var e in pythonCpu) f.WriteLine($"{e.Start},{e.End},{e.Cpu}");
+        }
         using(var stream=File.Create(prefix+"-activity.bin"))
         {
             for (int i=0;i<chunks.Count;i++)
                 stream.Write(MemoryMarshal.AsBytes(chunks[i].AsSpan(0,i==chunks.Count-1 ? pos : Size)));
         }
         long unknown=peers.Count(p=>p.InPid<0 || p.OutPid<0);
-        Console.WriteLine($"SCHED build_slices={buildCpu.Count(e=>!e.Host)} host_slices={buildCpu.Count(e=>e.Host)} peers={peers.Count} unknown={unknown} gamecpu={game.Count} cpu={active.Count} discontinuities={bad} invalid={invalid}");
+        Console.WriteLine($"SCHED python_slices={pythonCpu.Count} other_game_slices={gameNoise.Count} build_slices={buildCpu.Count(e=>!e.Host)} host_slices={buildCpu.Count(e=>e.Host)} peers={peers.Count} unknown={unknown} gamecpu={game.Count} cpu={active.Count} discontinuities={bad} invalid={invalid}");
         return game.Count!=0 && peers.Count!=0 && invalid==0;
     }
 }
