@@ -1,11 +1,11 @@
 # Navigation compatibility in the CharacterAgent preview
 
-Recompile mods with AdvancedAIFramework.ReferenceAssemblies 3.0.0-preview.1 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [isolated contracts and immutable observations](PERCEPTION.md). Rebuild consumers against the matching 3.0.0-preview.1 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 3.0.0-preview.2 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [isolated contracts and immutable observations](PERCEPTION.md). Rebuild consumers against the matching 3.0.0-preview.2 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
 | Available provider | Selection | Supported work |
 | --- | --- | --- |
 | AAF alone | Built-in WayPoint graph | Ordinary character paths and costs, custom interpreters |
-| PFO 2.1.1 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries, passage metadata and V1 segment constraints |
+| PFO 2.2.0 | PFO session | Ordinary paths, exclusions, opt-in destruction, validation, repair, incremental search, estimates, mesh queries, passage metadata and V1 segment constraints |
 | Third-party service | Exclusive registration | Check Provider, Capabilities and the corresponding optional interfaces |
 
 Use matching builds of PFO and its Core assembly. The bridge requires segment constraints V1. Rebuild policy mods and templates together. Mixed versions are unsupported.

@@ -1,6 +1,6 @@
 # Character policies in AAF 3
 
-Use the matching AAF runtime, AdvancedAIFramework.Contracts, AdvancedAIFramework.ReferenceAssemblies and Templates preview **3.0.0-preview.1**. Recompile both client and server plugins. The runtime targets Barotrauma 1.15.40.0.
+Use the matching AAF runtime, AdvancedAIFramework.Contracts, AdvancedAIFramework.ReferenceAssemblies and Templates preview **3.0.0-preview.2**. Recompile both client and server plugins. The runtime targets Barotrauma 1.15.40.0.
 
 ## Assembly boundary
 
@@ -12,7 +12,7 @@ A strategy assembly targets net8.0 and references only .NET and the contract. De
   <AafPolicyProject>true</AafPolicyProject>
 </PropertyGroup>
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.Contracts" Version="[3.0.0-preview.1]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.Contracts" Version="[3.0.0-preview.2]" PrivateAssets="all" />
 </ItemGroup>
 ```
 

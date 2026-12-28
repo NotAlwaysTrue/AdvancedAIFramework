@@ -3,7 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>3.0.0-preview.1</Version>
+    <Version>3.0.0-preview.2</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Description>Game-independent observations and actions for AdvancedAIFramework character policies.</Description>
     <PackageId>AdvancedAIFramework.Contracts</PackageId>

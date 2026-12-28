@@ -8,7 +8,7 @@ Add the reference package to your BaroPlugin project's `CsProjectSource/Referenc
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[3.0.0-preview.1]" PrivateAssets="all" />
+  <PackageReference Include="AdvancedAIFramework.ReferenceAssemblies" Version="[3.0.0-preview.2]" PrivateAssets="all" />
 </ItemGroup>
 ```
 
@@ -16,7 +16,7 @@ NuGet imports `build/AdvancedAIFramework.ReferenceAssemblies.targets`. It uses `
 
 Install the matching AAF runtime separately, load it above your plugin and declare the dependency in `filelist.xml`. AAF uses the built-in WayPoint graph by default. Enable PathFinding Overhaul above AAF for [optional mesh navigation](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/COMPAT.md). AAF binds PFO at round start without an additional package reference.
 
-AAF 3.0.0-preview.1 and PFO 2.1.1 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check NavigationServices.Current.Capabilities for Exclusions and Destruction. A partial path can end at a work point or a door that requires a separate live wait. Check `NavigationResult.IsPartial` before treating the path as complete.
+AAF 3.0.0-preview.2 and PFO 2.2.0 support [opt-in obstacle clearance](https://github.com/NotAlwaysTrue/AdvancedAIFramework/blob/main/Doc/NAVIGATION.md#obstacle-clearance). Check NavigationServices.Current.Capabilities for Exclusions and Destruction. A partial path can end at a work point or a door that requires a separate live wait. Check `NavigationResult.IsPartial` before treating the path as complete.
 
 ```xml
 <Dependency identifier="aaf" names="AdvancedAIFramework" order="Above" />
