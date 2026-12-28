@@ -59,9 +59,10 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     float time;
     string mode;
     TrialSequence control;
+    IEnumerator<int> apiTrial;
     WeaponTrial weapons;
     bool WeaponMode => mode is "inventory" or "reload" or "supply" or "weapons" or "subclasses" or "vce";
-    bool ControlledTrial => WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
+    bool ControlledTrial => mode is "api3" or "traversal" || WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");
     static void Act(AIObjectiveCombat __instance)
@@ -137,6 +138,12 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
         if(stage<0)return;
         try
         {
+            if (apiTrial != null)
+            {
+                if (time > 100) throw new TimeoutException("API 3 trial");
+                if (!apiTrial.MoveNext()) { stage=-1; Log("DONE "+mode); }
+                return;
+            }
             if(control!=null || weapons!=null)
             {
                 if(GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
@@ -168,6 +175,16 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 origin=Origin;
                 if(!ControlledTrial) Cruise();
                 var crew=Character.CharacterList.OfType<AICharacter>().Where(c=>c.IsOnPlayerTeam && c!=Character.Controlled && c.AIController is HumanAIController).OrderByDescending(c=>c.IsSecurity).ToArray();
+                if (mode=="traversal")
+                {
+                    apiTrial = TraversalTrial.Run(crew,origin,Log);
+                    return;
+                }
+                if (mode=="api3")
+                {
+                    apiTrial = PfoApiTrial.Run(crew[0],origin,Log);
+                    return;
+                }
                 if(ControlledTrial)
                 {
                     if (mode is ("laddergroup" or "ladderbatch" or "ladder" or "fire" or "station" or "suite") && Character.Controlled is { } observer)

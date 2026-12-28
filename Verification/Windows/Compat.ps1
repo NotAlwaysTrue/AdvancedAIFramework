@@ -1,4 +1,4 @@
-param([ValidateSet('perceptionexamples','perceptionworld','perceptiondock','perceptioncost','perception','controllerreset','custom','laddergroup','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy,[ValidateSet('quick','long','dense','team','barrage','panels','giant','combined','surge')][string]$Cost='quick',
+param([ValidateSet('traversal','api3','perceptionexamples','perceptionworld','perceptiondock','perceptioncost','perception','controllerreset','custom','laddergroup','ladderbatch','ladder','fire','station','session','handoff','safety','terrain','dock','lifecycle','qualify','suite','inventory','reload','supply','weapons','subclasses','vce','melee','boundary','preset','expire','yieldlock','native','cancel','identity','stun','rebind','control','directed','crossing','once','mixed','swap','pure','parallel','hold','nav','rise','still','local','engage','slow','staticnav','yield','repair','cut','fault','timeout','slices','reservation','cutreset','revoke','transfer','pending')][string]$Mode='hold',[ValidateSet('None','First','Last','Absent')][string]$Examples='None',[switch]$Pfo,[ValidateSet('df456fe','ab8665f','942fd8f')][string]$Legacy,[ValidateSet('quick','long','dense','team','barrage','panels','giant','combined','surge')][string]$Cost='quick',
  [ValidateRange(60,18000)][int]$CostSteps=1200,[ValidateRange(60,3600)][int]$CostWarmup=300,
  [ValidateRange(1,5)][int]$CostRepeats=3,[switch]$CostProfile,[switch]$CostTrace,[switch]$CostItems,
  [ValidateSet('On','Native','Fixed')][string]$CostCompare,[ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$CostBuild,[switch]$CostScheduling,[switch]$CostWait,[switch]$CostPair,[ValidateRange(0,2)][int]$CostPriorityMatrix=0,[ValidateRange(1,32)][int]$CostPolicies=1,[ValidateRange(0,32)][int]$CostConcurrency=0,
@@ -129,6 +129,11 @@ if ($Mode -in 'custom','perceptionexamples') {
 }
 $null=New-Item -ItemType Directory -Force $probe,"$mods/AAF-PFO-NavLab"
 Copy-Item "$root/../AAF-PFO-NavLab/*" "$mods/AAF-PFO-NavLab" -Force
+if ($Mode -eq 'traversal') {
+ if (!$Pfo) { throw 'Use -Pfo for traversal' }
+ python "$PSScriptRoot/TraversalFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" "$mods/AAF-PFO-NavLab/AAF-PFO-NavLab.sub"
+ if ($LASTEXITCODE) { throw 'Unable to stage traversal fixture' }
+}
 if ($Mode -in 'perceptiondock','dock') {
  $fixture="$PSScriptRoot/$tag.sub"
  python "$PSScriptRoot/DockFixture.py" "$root/../AAF-PFO-NavLab/AAF-PFO-NavLab.sub" $fixture

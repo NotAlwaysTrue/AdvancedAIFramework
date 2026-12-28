@@ -52,7 +52,7 @@ internal sealed class VanillaPathFinder(long round,bool isolated,Action<string> 
         var end = Hull.FindHull(request.End);
         var sub = host ?? start?.Submarine;
         var offset = sub?.Position ?? Vector2.Zero;
-        if (request.Profile.Kind == NavigationActorKind.Vessel || request.AllowedDestruction != 0) return Failed(NavigationStatus.Unsupported);
+        if (request.Profile.Kind == NavigationActorKind.Vessel || request.AllowedDestruction != 0 || request.AllowDoorWait) return Failed(NavigationStatus.Unsupported);
         IReadOnlyList<WayPoint> pathNodes;
         if (isolated)
         {

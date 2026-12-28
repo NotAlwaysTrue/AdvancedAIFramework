@@ -21,6 +21,16 @@ return ValueTask.FromResult(new ActionIntent(Movement.Navigate, point));
 
 Only Self.Arrived reports arrival. Keep path costs, item tracking, dynamic obstacles and reachability in the host. The executor can use live information. The remaining service notes describe privileged game integration and diagnostics.
 
+## Door waits, platform drops and pet shafts
+
+PFO 2.2.0 supplies API 3.0.0-preview.2. For host options and query flags see [the bridge migration guide](COMPAT.md#move-from-pfo-api-2-to-3).
+
+When a sensor starts opening a door, CharacterAgent holds its position until the door and gap are clear. It requests a fresh route before crossing. A timeout excludes the passage temporarily. Platform drops check current support and velocity before release and restore platform collision below the departure surface.
+
+To allow a walking pet without ladder ability to descend, construct `new CharacterAgent(pet) { EnablePetShaftDescent = true }`. This requires a traversable opening. The host controls hatch access separately. While descending through a narrow open hatch, a wide fish-type pet turns its collision capsule upright and falls under gravity. This option grants no ability to ascend.
+
+In multiplayer the server owns the route and movement. Remote clients use the replicated platform release state, downward velocity and live open hatch to keep the capsule aligned during descent. The game does not transmit the host option itself. This posture adjustment can also apply to other non-player, non-climbing pets meeting the same physical conditions. It does not grant the client navigation authority.
+
 ## Input resources and ladder fire
 
 A step grants movement and platform control first. Interaction and obstacle clearance take precedence over equipment, aim or attack. Gun handling requests the actual hand slots together with aiming, cursor and facing. A trigger additionally needs Shoot. A write conflicts with another write or a retained resource. Preserving the same secondary selection allows climbing and aiming to coexist. Movement steering writes facing only when targeting and external input leave it free. Read `ControlSnapshot.Input` or `CharacterAgent.LastInput` for the last submitted decision, resource masks, blocker and ladder phase. Use `RequestEvents` to confirm the component result.
@@ -49,7 +59,7 @@ Request Attack.Reload or Attack.Resupply. The executor selects and checks live s
 
 ## Obstacle clearance
 
-Destruction is disabled by default. For a standalone path query, set `NavigationRequest.AllowedDestruction`. On a successful result check `IsPartial` before using the endpoint. A partial path ends at the working position for a single `DestructionTarget`. A later obstacle can still make the destination unreachable. Costs always describe complete routes.
+Destruction is disabled by default. For a standalone path query, set `NavigationRequest.AllowedDestruction`. On a successful result check `IsPartial` before using the endpoint. Check `RequiresDoorWait` first. A destructive approach ends at the working position for a single `DestructionTarget`. See [PFO API 3 migration](COMPAT.md#move-from-pfo-api-2-to-3) for terminal waits and platform drops. A later obstacle can still make the destination unreachable. Costs always describe complete routes.
 
 For `Motion.Navigate`, supply a simulation-thread handler when constructing the agent and opt in on each goal. For example, a mod that implements `UseValidatedTool` for doors and structural walls can use the following setup.
 
@@ -87,7 +97,7 @@ var goal = new NavigationGoal(locker.Position, goalVersion, locker.ID)
 
 Services receive world positions. Include vessel or hull IDs on interior nodes. By default AAF uses the vessel positions at submission to convert returned nodes. If a provider captures its nodes later, supply `NavigationResult.SubmarineOrigins` with each vessel's `Position` at capture, including the owners of interaction objects. The built-in WayPoint service refreshes execution endpoints when the queued search runs. Standalone cost and preview requests remain world snapshots.
 
-When PFO is enabled, AAF leaves the built-in WayPoint service and interpreter uninitialized. Both vessels need interior meshes prepared at round start. For a docked transfer the agent requires a PFO path with a `Dock` action and no sea, exterior or terrain nodes. It also checks that the projected interior destination belongs to the requested vessel. The agent rejects unsuitable routes before operating a door and retries within the existing query timeout. Standalone queries still describe all routes allowed by the profile, including swimming outside.
+When the API 3 bridge is active, AAF leaves the built-in WayPoint service and interpreter uninitialized. Both vessels need interior meshes prepared at round start. For a complete docked transfer the agent requires a PFO path with a `Dock` action and no sea, exterior or terrain nodes. It also checks that the projected interior destination belongs to the requested vessel. The agent rejects unsuitable routes before operating a door and retries within the existing query timeout. Standalone queries still describe all routes allowed by the profile, including swimming outside.
 
 ## Cost selection and preview
 
@@ -107,7 +117,7 @@ if (version != NavigationServices.Version || service != NavigationServices.Curre
 * `CostsAsync` returns one entry per input in order. `FindPathAsync` returns immutable route nodes. Built-in costs sum the lengths of the interpreted segments in display units. Compare costs within one provider. On success `SubmitFrame` is the enqueue frame and `SnapshotFrame` the actual search frame. These can differ for each result in a batch.
 * The built-in service searches the WayPoint graph directly on the simulation thread. It does not set an AI steering path, select an item or issue movement commands. It admits up to 256 outstanding requests. Each update starts at most eight searches and checks a two-millisecond time budget between them. A single synchronous search or interpreter may exceed this budget. Never wait synchronously for a queued request on the simulation thread.
 * Handle temporary `NotReady` and `QueueFull` by retrying later. Cancellation returns `Cancelled`. Switching away drains pending built-in queries as `RoundEnded`. At round end the service is released. Stale requests cannot authorize actions in the next round.
-* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when a compatible 2.0 provider is enabled. Changing providers advances `NavigationServices.Version`. Losing the PFO session leaves no WayPoint fallback. With PFO disabled, AAF uses the default service.
+* [AAF - Compat](COMPAT.md) ships inside AAF and automatically registers the PFO adapter when a compatible API 3 provider is enabled. Changing providers advances `NavigationServices.Version`. Losing the PFO session leaves no WayPoint fallback. With PFO disabled, AAF uses the default service.
 
 ## Select a service
 

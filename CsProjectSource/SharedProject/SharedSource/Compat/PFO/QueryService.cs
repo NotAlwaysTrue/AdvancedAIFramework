@@ -10,7 +10,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
     public NavigationCapabilities Capabilities => NavigationCapabilities.Exclusions | NavigationCapabilities.Destruction |
         NavigationCapabilities.Validation | NavigationCapabilities.Incremental | NavigationCapabilities.Repair |
         NavigationCapabilities.Estimation | NavigationCapabilities.Queries | NavigationCapabilities.Passages |
-        NavigationCapabilities.SegmentConstraints;
+        NavigationCapabilities.SegmentConstraints | NavigationCapabilities.DoorWait | NavigationCapabilities.DropPolicy;
     internal bool HasSnapshot => queries.Ready;
     private NavigationStatus Admission(NavigationRequest request,CancellationToken token)
     {
@@ -22,19 +22,21 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
     public async Task<NavigationValidation> ValidateRouteAsync(IDisposable route,int cursor,NavigationRequest r,CancellationToken token)
     {
         var status = Admission(r,token);
-        if (status != NavigationStatus.Success) return new(false,cursor,cursor-1,0,status.ToString(),null,Frame);
+        if (status != NavigationStatus.Success) return new(false,cursor,cursor-1,0,status.ToString(),null,0) { Status = status };
         var result = queries.Validation(await queries.Call("ValidateRouteAsync",route,cursor,queries.Input(r),token).ConfigureAwait(false));
-        return Active ? result : new(false,cursor,cursor-1,0,"Round ended",null,Frame);
+        if (Active && !token.IsCancellationRequested) return result;
+        status = Ready(Frame,token);
+        return new(false,cursor,cursor-1,0,status.ToString(),null,0) { Status = status };
     }
 
     public async Task<NavigationRepair> RepairRouteAsync(IDisposable route,int cursor,NavigationRequest r,NavigationBudget budget,CancellationToken token)
     {
         var status = Admission(r,token);
-        if (status != NavigationStatus.Success) return new("Failed",new(status,round,Frame,0),0);
+        if (status != NavigationStatus.Success) return new("Failed",new(status,round,Frame,0) { RequestId = r.RequestId },0);
         var result = queries.Repair(await queries.Call("RepairRouteAsync",route,cursor,queries.Input(r),queries.Options(budget),token).ConfigureAwait(false));
         if (Active && !token.IsCancellationRequested) return result;
         result.Result.Route?.Dispose();
-        return new("Failed",new(Ready(Frame,token),round,Frame,0),0);
+        return new("Failed",new(Ready(Frame,token),round,Frame,0) { RequestId = r.RequestId },0);
     }
 
     private NavigationSearch CheckedSearch(object response,CancellationToken token)
@@ -43,19 +45,19 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         if (Active && !token.IsCancellationRequested) return step;
         step.Search?.Dispose();
         step.Result.Route?.Dispose();
-        return new(new(Ready(Frame,token),round,Frame,0),null);
+        return new(new(Ready(Frame,token),round,Frame,0) { RequestId = step.Result.RequestId },null);
     }
 
     public async Task<NavigationSearch> BeginSearchAsync(NavigationRequest r,int slice,NavigationBudget budget,CancellationToken token)
     {
         var status = Admission(r,token);
-        if (status != NavigationStatus.Success) return new(new(status,round,Frame,0),null);
+        if (status != NavigationStatus.Success) return new(new(status,round,Frame,0) { RequestId = r.RequestId },null);
         return CheckedSearch(await queries.Call("BeginSearchAsync",queries.Input(r),slice,queries.Options(budget),token).ConfigureAwait(false),token);
     }
 
     public async Task<NavigationSearch> ContinueSearchAsync(IDisposable handle,int slice,CancellationToken token)
     {
-        if (!Active) return new(new(NavigationStatus.RoundEnded,round,Frame,0),null);
+        if (!Active) return new(new(NavigationStatus.RoundEnded,round,Frame,0) { RequestId = LiveQueries.SearchRequestId(handle) },null);
         return CheckedSearch(await queries.Call("ContinueSearchAsync",handle,slice,token).ConfigureAwait(false),token);
     }
 
@@ -127,7 +129,6 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         if (!request.ExcludedPassages.IsDefaultOrEmpty)
         {
             if (frame <= request.DeniedFrame) return NavigationStatus.NotReady;
-            if (!queries.CanExclude) return NavigationStatus.Denied;
         }
         if (findPath && (request.AllowedDestruction & ~NavigationDestruction.All) != 0)
             return NavigationStatus.InvalidInput;
@@ -138,7 +139,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
     {
         long before = Frame;
         var ready = Ready(before, token);
-        // Compact only when an entry must wait or the installed API cannot enforce its exclusion.
+        // Keep the original index and ID for entries rejected before submission.
         NavigationResult[]? output = null;
         int count = 0;
         for (int i = 0; i < batch.Length; i++)
@@ -150,7 +151,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
                 output ??= new NavigationResult[batch.Length];
                 output[i] = new(status, round, 0, 0)
                 {
-                    Reason = status == NavigationStatus.Denied ? "PFO lacks passage exclusion" : null
+                    RequestId = batch[i].RequestId
                 };
             }
         }
@@ -167,7 +168,7 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
             if (output != results && output[i] != null) continue;
             if (results.Length != count)
             {
-                output[i] = new(NavigationStatus.InternalError, round, 0, 0);
+                output[i] = new(NavigationStatus.InternalError, round, 0, 0) { RequestId = batch[j++].RequestId };
                 continue;
             }
             var request = batch[j];
@@ -198,6 +199,9 @@ internal sealed class QueryService(LiveQueries queries, Action<string> log) : IN
         {
             var n = r.Nodes[i];
             if (n.Interaction is { } op && request.Excludes(op.PassageId)) return false;
+            if (n.Interaction is { Method: RouteOperation.WaitForDoor } wait &&
+                (!request.AllowDoorWait || i != r.Nodes.Length-1 || n.Action != RouteAction.Door ||
+                 wait.ObjectId != wait.PassageId || n.Position != p || r.DestructionTarget != null)) return false;
             if (n.Action == RouteAction.BreakDoor && (i != r.Nodes.Length - 1 || n.Interaction != null)) return false;
         }
         return (r.Nodes[^1].Action == RouteAction.BreakDoor) ==

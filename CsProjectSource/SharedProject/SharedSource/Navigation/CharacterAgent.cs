@@ -40,6 +40,21 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
         controller = actor.AIController;
     }
 
+    /// <summary>Permit a door approach followed by a fresh query after the door opens.</summary>
+    public bool EnableDoorWait { get; init; } = true;
+    public bool AllowForcedDrops { get; init; }
+    public bool EnablePetShaftDescent { get; init; }
+
+    // Reserve a physics step for ground contact. One-way platforms have a shorter probe.
+    internal static float SafeDropHeight(float tolerance, float gravity, float speed, bool platform)
+    {
+        const float dt = (float)Timing.Step;
+        float limit = platform ? Math.Min(tolerance,ConvertUnits.ToSimUnits(16f)/dt) : tolerance;
+        limit = Math.Max(0,limit - gravity*dt);
+        float height = (limit*limit - speed*speed) / (2*Math.Max(.01f,gravity));
+        return ConvertUnits.ToDisplayUnits(Math.Clamp(height,0,tolerance/2));
+    }
+
     public NavigationProfile Profile
     {
         get
@@ -56,7 +71,16 @@ public sealed partial class CharacterAgent : IAgent<ControlSnapshot, ControlInte
                 anim.CanWalk, anim.SwimSlowParams != null, anim.CanWalk && actor.SelectedBy == null &&
                 crouch.Y > 0 && crouch.Y < size.Y, actor.CanClimb, interact, interact ? 120 : 0,
                 actor.SpeciesName.Value)
-            { Kind = controller is HumanAIController ? NavigationActorKind.Humanoid : NavigationActorKind.Creature };
+            {
+                Kind = controller is HumanAIController ? NavigationActorKind.Humanoid : NavigationActorKind.Creature,
+                MaxSafeDrop = anim is HumanoidAnimController
+                    ? SafeDropHeight(anim.ImpactTolerance,Math.Max(0,-GameMain.World.Gravity.Y),0,false) : null,
+                MaxSafePlatformDrop = anim is HumanoidAnimController
+                    ? SafeDropHeight(anim.ImpactTolerance,Math.Max(0,-GameMain.World.Gravity.Y),anim.ImpactTolerance/3,true) : null,
+                AllowForcedDrops = AllowForcedDrops,
+                CanDescendShaft = EnablePetShaftDescent && anim.CanWalk && !actor.CanClimb &&
+                    controller is EnemyAIController { PetBehavior: not null }
+            };
         }
     }
 

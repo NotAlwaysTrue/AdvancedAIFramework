@@ -41,17 +41,33 @@ public sealed partial class CharacterAgent
         var service = NavigationServices.Current;
         if (service is not IRouteValidationService validator || service is not INavigationService provider)
         { Replan("Validation service lost"); return false; }
+        if (unavailableFrame is long blockedFrame && provider.Frame <= blockedFrame) return false;
+        unavailableFrame = null;
+        bool WaitForSnapshot()
+        {
+            safeThrough = Progress.Node-1;
+            constraintsUntil = 0;
+            unavailableFrame = provider.Frame;
+            Progress = Progress with { QueryStatus = NavigationStatus.NotReady, ValidatedFrame = 0 };
+            return false;
+        }
         var input = new NavigationRequest(profile,actor.WorldPosition,destination.World,denied)
         {
             KeepRoute = true, AllowedDestruction = AllowedDestruction, RequestId = Progress.Request,
-            GroundedHullId = GroundedHull()
+            GroundedHullId = GroundedHull(), AllowDoorWait = DoorWaitEnabled
         };
         if (query != null)
         {
             var repaired = query.Read(provider,Key);
             if (repaired == null) return Progress.Node <= safeThrough;
             Retire();
-            if (repaired.Status != NavigationStatus.Success || repaired.IsPartial ||
+            if (repaired.Status == NavigationStatus.NotReady)
+            {
+                repaired.Route?.Dispose();
+                return WaitForSnapshot();
+            }
+            if (repaired.Status != NavigationStatus.Success || repaired.DestructionTarget != null ||
+                repaired.RequiresDoorWait && (!DoorWaitEnabled || usingDock) ||
                 !TryBindNodes(repaired.Nodes,repaired.SubmarineOrigins,false,out var bound))
             {
                 repaired.Route?.Dispose();
@@ -83,10 +99,16 @@ public sealed partial class CharacterAgent
                 return false;
             }
             var result = done.Result;
+            if (result.Status == NavigationStatus.NotReady) return WaitForSnapshot();
+            if (result.Status != NavigationStatus.Success)
+            {
+                Replan(result.Reason ?? "Route validation unavailable");
+                return false;
+            }
             safeThrough = result.SafeThrough;
             constraintsUntil = result.Valid && result.SegmentConstraintsValid && Progress.Node >= validationCursor
                 ? validationStarted + .25 : 0;
-            Progress = Progress with { ValidatedFrame = result.SnapshotFrame };
+            Progress = Progress with { ValidatedFrame = result.SnapshotFrame, QueryStatus = result.Status };
             if (!result.Valid)
             {
                 if (service is not IRouteRepairService || !service.Capabilities.HasFlag(NavigationCapabilities.Repair) ||

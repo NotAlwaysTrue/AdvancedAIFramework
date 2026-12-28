@@ -22,6 +22,10 @@ public sealed partial class CharacterAgent
     private int validationCursor;
     private bool climbStep;
     private int safeThrough;
+    private long? unavailableFrame;
+    private Structure? releasingPlatform;
+    private bool DoorWaitEnabled => EnableDoorWait && profile.Kind == NavigationActorKind.Humanoid &&
+        NavigationServices.Current?.Capabilities.HasFlag(NavigationCapabilities.DoorWait) == true;
     private Task<NavigationValidation>? validation;
     private CancellationTokenSource? validationCancel;
     private double retryAt;
@@ -82,6 +86,8 @@ public sealed partial class CharacterAgent
         constraints = [];
         constraintsUntil = 0;
         routeHandle = null;
+        unavailableFrame = null;
+        releasingPlatform = null;
         route = [];
         passages = [];
         ReleasePassage();
@@ -112,7 +118,7 @@ public sealed partial class CharacterAgent
         {
             if (passage is ushort id)
             {
-                refusals[id] = (context.SimulationTime+5,reason);
+                refusals[id] = (context.SimulationTime+15,reason);
                 denied = [..refusals.Keys];
             }
             refreshVersion = NavigationServices.Version;
@@ -154,6 +160,7 @@ public sealed partial class CharacterAgent
     private void AdvanceTo(int index)
     {
         acted = false;
+        releasingPlatform = null;
         bestDistance = float.PositiveInfinity;
         stalled = operating = 0;
         var operation = index < route.Length ? route[index].Node.Interaction : null;
@@ -220,7 +227,7 @@ public sealed partial class CharacterAgent
             {
                 RequestId = Progress.Request,
                 KeepRoute = service.Capabilities.HasFlag(NavigationCapabilities.Validation),
-                AllowedDestruction = allowed,
+                AllowedDestruction = allowed, AllowDoorWait = DoorWaitEnabled,
                 StartFrame = actor.Submarine is { } sub ? (sub.ID, actor.Position) : null,
                 EndFrame = destination.Frame
             },Destination.SearchSlice);
@@ -243,6 +250,14 @@ public sealed partial class CharacterAgent
                 if (result.DestructionTarget is { } obstacle)
                 {
                     if (!BindObstacle(obstacle, result)) return Fail("Invalid destruction target");
+                    Accept(bound);
+                    break;
+                }
+                if (result.RequiresDoorWait)
+                {
+                    if (!DoorWaitEnabled || usingDock && result.Nodes.Any(n =>
+                        (n.Tags & (RouteTag.Sea | RouteTag.Exterior | RouteTag.Terrain)) != 0))
+                        return Fail("Invalid door approach");
                     Accept(bound);
                     break;
                 }
@@ -356,6 +371,18 @@ public sealed partial class CharacterAgent
             AdvanceTo(Progress.Node + 1);
             if (routeHandle != null) safeThrough = Progress.Node - 1;
         }
+        if (Progress.Node < route.Length && route[Progress.Node].Node.Interaction is
+            { Method: RouteOperation.WaitForDoor } pendingWait && SameItem(pendingWait.PassageId) &&
+            TrackedItem(pendingWait.PassageId).GetComponent<Door>() is { } opening &&
+            (opening.IsOpen || opening.IsBroken))
+        {
+            if ((opening.IsFullyOpen || opening.IsBroken) && opening.LinkedGap is { Open: > .95f })
+                return Replan("Door opened",cleared:true);
+            // A moving door has no usable controls in the snapshot. Hold on this side
+            // until the sensor finishes opening it instead of repairing through it.
+            Progress = Progress with { State = NavigationState.Operating, Reason = "Door opening" };
+            return (operating += dt) >= 5 ? Replan("Door wait timeout",pendingWait.PassageId) : Stop;
+        }
         if (routeHandle != null && Progress.Node < route.Length && !CheckRoute()) return Stop;
         if (awaitingSupport)
         {
@@ -442,6 +469,16 @@ public sealed partial class CharacterAgent
             if (!ContinuesLadder()) return Leave(bound.Point, dt);
             n = n with { Action = RouteAction.Climb };
         }
+        if (profile.CanDescendShaft && n.Action == RouteAction.Drop && (n.Tags & RouteTag.Climb) != 0)
+        {
+            // Shaft samples are mesh heights. A horizontal pet can already be
+            // below several of them on entry. Keep dropping to the lower lip.
+            if (delta.Y >= -6 && Math.Abs(delta.X) <= 24) return null;
+            return Move(delta,RouteAction.Drop,dt);
+        }
+        if (n.Action == RouteAction.Drop && n.DropPlatformId is ushort platform &&
+            actor.AnimController is HumanoidAnimController human && !human.InWater)
+            return FollowPlatformDrop(n,delta,human,platform,dt);
         if (n.Action == RouteAction.Climb && !actor.IsClimbing)
             return Replan("Lost ladder");
         if (delta.LengthSquared() <= 18 * 18 ||
@@ -450,6 +487,50 @@ public sealed partial class CharacterAgent
              Math.Abs(delta.X) < 12 && Math.Abs(delta.Y) < 55)) return null;
         climbStep = bound.Node.Action == RouteAction.Climb;
         return Move(delta, n.Action, dt);
+    }
+
+    private Intent? FollowPlatformDrop(RouteNode node, Vector2 delta, HumanoidAnimController anim,
+        ushort id, float dt)
+    {
+        if (Entity.FindEntityByID(id) is not Structure { Removed:false, IsDisabled:false, IsPlatform:true } platform ||
+            platform.Submarine != actor.Submarine || releasingPlatform != null && releasingPlatform != platform)
+            return Replan("Drop platform changed");
+        if (releasingPlatform != null)
+        {
+            if (delta.Y > 32) return Replan("Missed platform landing");
+            if (anim.OnGround && anim.floorFixture?.Body.UserData != platform && Math.Abs(delta.Y) < 24 &&
+                (node.HullId == null || actor.CurrentHull?.ID == node.HullId)) return null;
+            // Restore collisions as soon as the feet clear the departure platform.
+            if (anim.GetColliderBottom().Y < ConvertUnits.ToSimUnits(platform.Rect.Y-16))
+            {
+                if ((operating += dt) > 2) return Replan("Platform landing timeout");
+                return Stop;
+            }
+        }
+        else
+        {
+            if (!anim.OnGround || anim.floorFixture?.Body.UserData != platform || Math.Abs(delta.X) > 12)
+            {
+                if ((operating += dt) > 2) return Replan("Drop platform unavailable");
+                return Move(new(delta.X,0),RouteAction.Walk,dt);
+            }
+            float speed = Math.Max(0,-anim.Collider.LinearVelocity.Y);
+            float gravity = Math.Max(.01f,-GameMain.World.Gravity.Y);
+            bool oneWay = (node.Tags & (RouteTag.Platform | RouteTag.Floor)) == RouteTag.Platform;
+            if (delta.Y >= -1 || node.ForcedDrop && !AllowForcedDrops ||
+                !node.ForcedDrop && -delta.Y > SafeDropHeight(anim.ImpactTolerance,gravity,speed,oneWay))
+                return Replan("Unsafe platform landing");
+            float flight = MathF.Sqrt(2*ConvertUnits.ToSimUnits(-delta.Y)/gravity);
+            if (speed >= anim.ImpactTolerance/3 ||
+                Math.Abs(delta.X-ConvertUnits.ToDisplayUnits(anim.Collider.LinearVelocity.X*flight)) > 12)
+            {
+                if ((operating += dt) > 2) return Replan("Unstable drop approach");
+                return Stop;
+            }
+            releasingPlatform = platform;
+            operating = 0;
+        }
+        return Move(delta,RouteAction.Drop,dt);
     }
 
     private Intent Move(Vector2 delta, RouteAction action, float dt)
@@ -520,6 +601,17 @@ public sealed partial class CharacterAgent
             var door = TrackedItem(op.PassageId).GetComponent<Door>();
             if (door?.LinkedGap is not { Removed: false } gap || gap.ConnectedDoor != door ||
                 gap.IsDisabled || door.Impassable) return Replan("Invalid passage", op.PassageId);
+            if (op.Method == RouteOperation.WaitForDoor)
+            {
+                if (!DoorWaitEnabled || Progress.Node != route.Length-1 || item != door.Item ||
+                    door.IsJammed || door.IsStuck) return Replan("Door wait unavailable",op.PassageId);
+                if ((door.IsFullyOpen || door.IsBroken) && gap.Open > .95f)
+                    return Replan("Door opened",cleared:true);
+                if (actor.IsClimbing ? Math.Abs(delta.Y) > 12 : delta.LengthSquared() > 12*12)
+                    return Move(delta,movement,dt);
+                Progress = Progress with { State = NavigationState.Operating, Reason = "Waiting for door" };
+                return (operating += dt) >= 5 ? Replan("Door wait timeout",op.PassageId) : Stop;
+            }
             if ((door.IsFullyOpen || door.IsBroken) && gap.Open > .95f) return null;
             if (!acted && !door.IsOpen)
             {
@@ -539,7 +631,7 @@ public sealed partial class CharacterAgent
                     return Move(delta, movement, dt);
                 }
             }
-            if ((operating += dt) >= 3) return Replan("Door operation timeout", op.PassageId);
+            if ((operating += dt) >= 5) return Replan("Door operation timeout", op.PassageId);
             if (acted || door.IsOpen || door.IsBroken) return Stop;
         }
         // Commit acted only once the input prefix has actually handled this operation.

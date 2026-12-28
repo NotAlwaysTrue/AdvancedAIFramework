@@ -226,6 +226,68 @@ public sealed partial class CharacterAgent
     // on the next authorized step, outside the game's controller reset.
     private long resetGeneration;
 
+    // Fish walking reapplies the horizontal stance every animation step, including
+    // on remote pets between server snapshots.
+    [HarmonyPatch(typeof(FishAnimController), "UpdateAnim")]
+    private static class ShaftPosture
+    {
+        static void Postfix(FishAnimController __instance, float __0)
+        {
+            if (__0 <= 0 || __instance.InWater ||
+                __instance.Character.AIController is not EnemyAIController { PetBehavior: not null } ai ||
+                __instance.CurrentGroundedParams is not { } walk) return;
+            var collider = __instance.Collider;
+            var actor = __instance.Character;
+#if CLIENT
+            if (GameMain.NetworkMember is { IsClient:true })
+            {
+                // IgnorePlatforms comes from the server's character state. Do not
+                // run navigation, change input or move the remote character here.
+                if (!__instance.IgnorePlatforms || actor == Character.Controlled || actor.IsPlayer ||
+                    actor.CanClimb || !actor.CanMove || actor.IsRagdolled || actor.IsIncapacitated ||
+                    collider.LinearVelocity.Y >= 0 || actor.CurrentHull is not { } room) return;
+                foreach (var gap in room.ConnectedGaps)
+                {
+                    if (gap is { Removed:false, IsDisabled:false, IsRoomToRoom:true,
+                        ConnectedDoor: { IsHorizontal:true, CanBeTraversed:true } } &&
+                        gap.Submarine == actor.Submarine && Align(gap,remote:true)) return;
+                }
+                return;
+            }
+#endif
+            if (!Active.TryGetValue(ai,out var a) || !a.profile.CanDescendShaft ||
+                !a.ownsDown || a.intent.Motion != Motion.Drop || !a.Able || !a.Owns ||
+                !Writes.TryGetValue(ai,out var stamp) || !stamp.Current || !stamp.Driven ||
+                stamp.Generation == 0 || stamp.Generation != a.generation || a.route.IsDefaultOrEmpty ||
+                a.Progress.Node >= a.route.Length || a.route[a.Progress.Node].Node is not { Action:RouteAction.Drop } node ||
+                (node.Tags & RouteTag.Climb) == 0) return;
+            foreach (var passage in a.passages)
+            {
+                if (passage.Node < a.Progress.Node || Entity.FindEntityByID(passage.Id) is not Item item ||
+                    item.Submarine != a.actor.Submarine || item.GetComponent<Barotrauma.Items.Components.Door>() is not
+                        { IsHorizontal:true, CanBeTraversed:true, LinkedGap: { IsRoomToRoom:true } gap }) continue;
+                if (Align(gap)) return;
+            }
+
+            bool Align(Gap gap,bool remote=false)
+            {
+                var offset = actor.Position-gap.Position;
+                var size = FarseerPhysics.ConvertUnits.ToDisplayUnits(collider.GetSize());
+                float center = FarseerPhysics.ConvertUnits.ToDisplayUnits(__instance.ColliderHeightFromFloor)+size.Y/2;
+                if (Math.Abs(offset.X)+size.X/2 >= gap.Size/2 || offset.Y < 0 ||
+                    offset.Y > center+gap.Rect.Height) return false;
+                float width = 2*collider.Radius+collider.Height*Math.Abs(MathF.Sin(walk.ColliderStandAngleInRadians));
+                if (collider.Height <= 0 || FarseerPhysics.ConvertUnits.ToDisplayUnits(width) < gap.Size) return false;
+                collider.FarseerBody.FixedRotation = false;
+                // A client can still face the opposite way when the first drop
+                // update arrives. Catch up in the remaining approach to the lip.
+                float limit = remote ? 20 : 8;
+                collider.AngularVelocity = Math.Clamp(MathUtils.GetShortestAngle(collider.Rotation,0)/__0,-limit,limit);
+                return true;
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(HumanAIController), nameof(HumanAIController.Reset))]
     private static class ControllerResetPatch
     {

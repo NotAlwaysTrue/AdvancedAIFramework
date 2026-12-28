@@ -15,6 +15,12 @@ public readonly record struct NavigationProfile(Vector2 GroundedSize, Vector2 Sw
     public NavigationBounds? DockedBounds { get; init; }
     public ushort? VesselId { get; init; }
     public float SafetyMargin { get; init; }
+    /// <summary>Display units. Null leaves the corresponding landing unrestricted.</summary>
+    public float? MaxSafeDrop { get; init; }
+    public float? MaxSafePlatformDrop { get; init; }
+    public bool AllowForcedDrops { get; init; }
+    /// <summary>Walking creatures only. Open shafts may be used downhill without selecting a ladder.</summary>
+    public bool CanDescendShaft { get; init; }
 }
 
 public enum NavigationStatus
@@ -23,7 +29,7 @@ public enum NavigationStatus
     Cancelled, RoundEnded, InternalError, InProgress, QueueTimeout, Expired, Busy, ResourceLimit,
     MissingService, Denied, Unsupported, RecoveryTimeout
 }
-public enum RouteOperation { None, Manual, Button, Controller, Ladder }
+public enum RouteOperation { None, Manual, Button, Controller, Ladder, WaitForDoor }
 [Flags]
 public enum NavigationDestruction : byte
 {
@@ -65,6 +71,8 @@ public readonly record struct RouteInteraction(RouteOperation Method, Vector2 Po
 public readonly record struct RouteNode(Vector2 Position, long FaceId, RouteTag Tags, RouteAction Action,
     ushort? SubmarineId = null, ushort? HullId = null, RouteInteraction? Interaction = null, float Cost = 0)
 {
+    public ushort? DropPlatformId { get; init; }
+    public bool ForcedDrop { get; init; }
     // On an exterior face the vessel owns the mesh even when the swimmer is outside.
     internal bool MatchesSubmarine(ushort? current) =>
         SubmarineId == null || current == SubmarineId ||
@@ -82,6 +90,8 @@ public readonly record struct NavigationRequest(NavigationProfile Profile, Vecto
     public int MaxFaces { get; init; } = 512;
     public NavigationQueryKind Kind { get; init; } = NavigationQueryKind.FindPath;
     public bool KeepRoute { get; init; }
+    /// <summary>FindPath may end at a closed door for a live trigger attempt.</summary>
+    public bool AllowDoorWait { get; init; }
     /// <summary>FindPath only. Costs always describe complete, ordinary routes.</summary>
     public NavigationDestruction AllowedDestruction { get; init; }
     // Only the queued WayPoint search needs to refresh endpoints on its simulation tick.
@@ -103,7 +113,8 @@ public sealed record NavigationResult(NavigationStatus Status, long RoundId, lon
     public ImmutableArray<RouteNode> Nodes { get; init; } = [];
     /// <summary>When present, the route, point and cost end at the working position.</summary>
     public NavigationDestructionTarget? DestructionTarget { get; init; }
-    public bool IsPartial => DestructionTarget != null;
+    public bool RequiresDoorWait => !Nodes.IsDefaultOrEmpty && Nodes[^1].Interaction?.Method == RouteOperation.WaitForDoor;
+    public bool IsPartial => DestructionTarget != null || RequiresDoorWait;
     /// <summary>Vessel offsets at node capture, if different from the submission frame.</summary>
     public ImmutableDictionary<ushort, Vector2>? SubmarineOrigins { get; init; }
     public string? Reason { get; init; }
@@ -113,7 +124,7 @@ public sealed record NavigationResult(NavigationStatus Status, long RoundId, lon
 public enum NavigationCapabilities
 {
     None = 0, Exclusions = 1, Destruction = 2, Validation = 4, Incremental = 8, Repair = 16,
-    Estimation = 32, Queries = 64, Passages = 128, SegmentConstraints = 256
+    Estimation = 32, Queries = 64, Passages = 128, SegmentConstraints = 256, DoorWait = 512, DropPolicy = 1024
 }
 public enum NavigationQueryKind { ProjectPoint, CanTraverse, IsReachable, GetPathCost, FindPath, QueryLocalMesh }
 public sealed record NavigationBudget(int MaxExpansions = 0,TimeSpan Timeout = default,bool Throughput = false);
@@ -125,6 +136,7 @@ public readonly record struct NavigationPassage(int Node,ushort Id,Vector2 Entra
 public sealed record NavigationValidation(bool Valid,int FirstInvalid,int SafeThrough,int SuffixStart,
     string? Reason,ushort? EntityId,long SnapshotFrame)
 {
+    public NavigationStatus Status { get; init; } = NavigationStatus.Success;
     public bool SegmentConstraintsValid { get; init; }
 }
 public sealed record NavigationSearch(NavigationResult Result,IDisposable? Search);
@@ -185,6 +197,7 @@ public static class NavigationServices
     public static string SelectionReason { get; internal set; } = "No session";
     public static bool Supports(INavigationService service,NavigationRequest request) =>
         (request.ExcludedPassages.IsDefaultOrEmpty || service.Capabilities.HasFlag(NavigationCapabilities.Exclusions)) &&
+        (!request.AllowDoorWait || service.Capabilities.HasFlag(NavigationCapabilities.DoorWait)) &&
         (request.AllowedDestruction == 0 || service.Capabilities.HasFlag(NavigationCapabilities.Destruction));
     public static INavigationService? Current { get { lock (Gate) return preferred ?? fallback; } }
     public static long Version { get { lock (Gate) return version; } }

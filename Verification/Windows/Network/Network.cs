@@ -22,11 +22,31 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
     string mode;
 #if !CLIENT
     TrialSequence control;
+    IEnumerator<int> traversal;
 #endif
     static Type DebugService => AppDomain.CurrentDomain.GetAssemblies()
         .First(a=>a.GetName().Name=="PathFindingOverhaul"+side).GetType("PathFindingOverhaul.PathFindingOverhaul",true);
 #if CLIENT
     bool selected,received,expired,restored;
+    void ObserveTraversal()
+    {
+        var sub=Submarine.MainSub;
+        if(sub==null || Hull.HullList.FirstOrDefault(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")) is not { } room) return;
+        var zero=room.WorldPosition-new Vector2(0,128);
+        var gates=Item.ItemList.Where(i=>i.Submarine==sub && i.GetComponent<Barotrauma.Items.Components.Door>()!=null);
+        Barotrauma.Items.Components.Door Find(Vector2 p)=>gates.MinBy(i=>Vector2.DistanceSquared(i.WorldPosition-zero,p)).GetComponent<Barotrauma.Items.Components.Door>();
+        var door=Find(new(512,104));
+        var hatch=Find(new(0,-24));
+        var detector=Item.ItemList.Where(i=>i.Submarine==sub && i.GetComponent<Barotrauma.Items.Components.MotionSensor>()!=null)
+            .MinBy(i=>Vector2.DistanceSquared(i.WorldPosition,door.Item.WorldPosition))
+            .GetComponent<Barotrauma.Items.Components.MotionSensor>();
+        foreach(var c in Character.CharacterList.Where(c=>c.IsOnPlayerTeam || c.SpeciesName=="mudraptor_pet"))
+        {
+            var p=c.WorldPosition-zero;
+            var anim=c.AnimController;
+            Log(FormattableString.Invariant($"REMOTE id={c.ID} species={c.SpeciesName} x={p.X:F2} y={p.Y:F2} hull={c.CurrentHull?.ID} hp={c.Vitality:F2} climb={c.IsClimbing} rot={anim.Collider.Rotation:F2} floor={anim.OnGround} target={detector.Target} door={door.Item.ID} open={door.LinkedGap.Open:F2} hatch={hatch.Item.ID} gap={hatch.LinkedGap.Open:F2}"));
+        }
+    }
     float menuTime;
     void ObserveDebug()
     {
@@ -139,12 +159,26 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
                 GameMain.Client.ClientPeer.AutomaticallyAttemptedPassword=Environment.GetEnvironmentVariable("JOINT_TEST_PASSWORD");
                 Log("CONNECT");
             }
+            if(mode=="traversal" && Screen.Selected==GameMain.GameScreen && Submarine.MainSub is { } sub &&
+                Hull.HullList.FirstOrDefault(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")) is { } room)
+            {
+                foreach(var c in Character.CharacterList)
+                {
+                    if(c.SpeciesName!="mudraptor_pet") continue;
+                    var p=c.WorldPosition-room.WorldPosition+new Vector2(0,128);
+                    if(Math.Abs(p.Y)>140 || Math.Abs(p.X)>65) continue;
+                    var anim=c.AnimController;
+                    var state=c.MemState.FirstOrDefault();
+                    Log(FormattableString.Invariant($"SHAFT id={c.ID} x={p.X:F2} y={p.Y:F2} angle={anim.Collider.Rotation:F2} drop={anim.IgnorePlatforms} received={state?.Rotation:F2} ignore={state?.IgnorePlatforms} pet={c.AIController is EnemyAIController { PetBehavior:not null }} vy={anim.Collider.LinearVelocity.Y:F2}"));
+                }
+            }
             if(stage>=1 && (int)(time*10)>sample)
             {
                 sample=(int)(time*10);
                 if (GameMain.Client?.ClientPeer == null && GUIMessageBox.VisibleBox is GUIMessageBox box)
                     Log($"ERROR client disconnected {box.Header?.Text} {box.Text?.Text}");
                 Log($"CLIENT peer={GameMain.Client?.ClientPeer!=null} dialog={GUIMessageBox.VisibleBox?.GetType().Name} screen={Screen.Selected?.GetType().Name} authority={AgentRuntime.IsRunning} crew={Character.CharacterList.Count}");
+                if(mode=="traversal" && Screen.Selected==GameMain.GameScreen) { ObserveTraversal(); return; }
                 if(mode=="regression" && Screen.Selected==GameMain.GameScreen) ObserveDebug();
                 if(Screen.Selected==GameMain.GameScreen)
                     foreach(var c in Character.CharacterList.Where(c=>mode!="regression" || c.IsOnPlayerTeam))
@@ -158,6 +192,14 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
             }
 #else
             if(GameMain.Server==null)return;
+            if(traversal!=null)
+            {
+                if(!AgentRuntime.IsRunning || GameMain.Server.ConnectedClients.Count(c=>c.InGame)!=
+                    (Environment.GetEnvironmentVariable("JOINT_TEST_CLIENTS")=="2"?2:1))
+                    throw new Exception("Lost traversal authority or observer");
+                if(!traversal.MoveNext()) { stage=-1; Log("DONE traversal"); }
+                return;
+            }
             if(control!=null)
             {
                 if(control.Tick())stage=-1;
@@ -181,6 +223,15 @@ public sealed class NetworkProbe : IBarotraumaPlugin, IPolicy<ControlSnapshot,Co
             {
                 var sub=Submarine.MainSub;
                 origin=Hull.HullList.First(h=>h.Submarine==sub && h.RoomName.StartsWith("B ")).WorldPosition-new Vector2(0,128);
+                if(mode=="traversal")
+                {
+                    var crew=Character.CharacterList.OfType<AICharacter>()
+                        .Where(c=>c.IsBot && c.IsOnPlayerTeam && c.AIController is HumanAIController)
+                        .OrderByDescending(c=>c.IsSecurity).ToArray();
+                    Log($"AUTH traversal authority={AgentRuntime.IsRunning} clients={expected} bot={crew[0].ID}");
+                    traversal=TraversalTrial.Run(crew,origin,Log,network:true);
+                    return;
+                }
                 if(mode!="regression")
                 {
                     if(mode is "ladder" or "ladderpair" or "fire" or "handoff" or "station" or "suite")

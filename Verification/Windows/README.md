@@ -13,6 +13,9 @@ foreach ($name in 'Probe','Diagnostics','Solo','Network') {
 }
 dotnet build "$trial/Network" -m:1 -c Release -p:BuildTarget=Server
 if ($LASTEXITCODE) { throw 'Network server' }
+& "$trial/Compat.ps1" -Mode api3 -Pfo
+& "$trial/Compat.ps1" -Mode traversal -Pfo
+& "$trial/Network.ps1" -Mode traversal
 & "$trial/Compat.ps1" -Mode perception
 & "$trial/Compat.ps1" -Mode perception -Pfo
 & "$trial/Compat.ps1" -Mode perceptionworld
@@ -41,6 +44,8 @@ foreach ($load in 'barrage','panels','giant','combined','surge') {
 Build both Windows outputs of the framework and the template first. Use the sibling Templates checkout. The strategy in Verification/PolicyProbe is compiled separately with only the contract and .NET. The probe plugin owns the simulation setup. Do not copy a second contract DLL into its folder. The trial verifies rejection of legacy binding, shared batch delivery, contact loss, thermal revocation, medical focus, a registered extension, fresh team scopes, three wiring outputs, independent power and signal age for two operators receiving different values for the same room, a single actual shot and a restricted operation followed by movement. The game setup forces known test signals at the corresponding connection and selects the local instrument. It does not exercise autonomous equipment acquisition or manual UI input.
 
 PerceptionBoundary runs after the equipment cases. It checks off-phase review, loss, pause, reset, ending an episode, explicit orders and AI control loss. The editor also removes and replaces a character with the same ID. A restricted strategy then waits for a release signal. Require twelve further simulation steps, nonzero skipped decisions and delivery of the order sent during that wait.
+
+The API 3 trial suspends a real PFO search, resets the session, checks the stale request ID, then obtains and validates a new route after recovery. It uses the host navigation service directly.
 
 The perceptionworld fixture substitutes a windowed door in the isolated copy. It tests the same door with and without window visibility and below the glass. The host supplies an AI sound in the next room, opens the door, moves an item out of a remote cabinet and changes a remote door. The trial finishes with a navigation command. For perceptiondock, compare the chart before and after a real docking and rebind. Docking generates extra hulls at runtime. They are absent from the initial chart. The examples trial requires both Windows builds of Patrol, Sensors and Sonar. It uses an equipped suit and handheld sonar with simulated readings. Absent loads Patrol alone.
 
@@ -455,6 +460,25 @@ Stage the sibling Templates checkout as described above. The ladder probe uses t
 ~~~
 
 The T1 fixture requests directed fire with a single projectile on a dry climb. Cases 0–9 ascend and 16–25 descend. Each must aim while stationary, execute once on the ladder, spend the round, confirm LastProjectile, resume and arrive. Cases 10–15 disable the feature, equip a charging weapon, expire the request, insert another climber into the corridor, drop the gun or inject external Use. Each must reach the goal without firing. Check the archived trace for the input decision and the component event. A passing batch ends with DONE ladderbatch. The smaller ladder mode runs one upward shot.
+
+### PFO traversal
+
+Run `traversal -Pfo` in the isolated editor. The fixture modifies the staged NavLab submarine only. Require four passing RESULT lines and DONE traversal. All movement uses CharacterAgent with a restricted policy. The probe positions actors before each trial and samples their live hull, physical support and arrival during execution.
+
+- `sensor` wires a motion detector to set_state on a door with no manual controls. Require a near-side wait route, an actual opening and arrival in the next room without a blocked state.
+- `unresponsive` changes the detector to pets only. The human must wait at the door, time out and become blocked without entering.
+- `platform` drains the test room and adds a one-way platform 240 units above a solid floor. Require the correct departure ID, an airborne interval, restored collisions, stable arrival and no damage.
+- `pet` uses a walking mudraptor pet without ladder capability. The fixture opens the hatch after the closed query. Verify the capsule rotates at the opening and the pet reaches the lower deck without climbing. The pet never operates the hatch.
+
+The controls also check strict routing, a 100-unit drop limit, a closed hatch, disabled descent and upward travel. Review the CONTROL lines before accepting the results.
+
+#### Dedicated server and observers
+
+Run `Network.ps1 -Mode traversal` after building both Network targets. Add `-Clients 2` only with two independently authenticated game sessions. The server owns CharacterAgent and runs the same four scenarios as the offline probe. It spawns the pet and opens the hatch through normal server events. Client probes only sample the local game scene. No probe messages transfer positions or outcomes between peers.
+
+The runner calls `CheckTraversal.py` on the timestamped server and client logs. Match actor, hatch and door IDs. Check that only the server has authority, verify intermediate motion and door states, and compare the final 0.7 seconds to the server's settled local position, hull and vitality. The comparison uses the common machine clock, a position tolerance of 24 display units and a vitality tolerance of 1. The unresponsive case replicates the motion sensor's editable Target via the game property event. The pet case records SHAFT every simulation step near the hatch. On each peer at least three descending samples between 5 and 45 units above the sill must show a near-vertical capsule (absolute sine of the rotation below 0.4). Client samples also record pending network angles when available. A missing client or missing server result fails verification. This checks replicated simulation state on loopback. It cannot establish animation quality or behavior under WAN latency.
+
+### Ladder groups
 
 Require nine passing laddergroup results and DONE laddergroup. Solo, Team10, Team4, Pair and Refresh must each fire once and arrive. Team cases must span at least two distinct committed plans during the pause. Pair also runs a second member's 12-tick operation through at least two of those plans, with one effect and disposal. Refresh changes the Engage sequence while keeping the direction. Redirect and Cancel must stop without firing. Expire repeatedly refreshes Engage under a 0.3 second lease and must still respect the first cutoff. ExpireOnce repeats an expired one-shot under the same short lease. It must reach the goal without firing or replay rejection. The other group cases use a three-second lease. The network ladderpair case runs Pair alone.
 

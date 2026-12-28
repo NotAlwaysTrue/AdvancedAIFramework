@@ -54,7 +54,7 @@ internal sealed class PfoModule(Assembly assembly) : IDisposable
             service.Register();
             bound = true;
             NavigationServices.Recovering = false;
-            NavigationServices.SelectionReason = "PFO API 2";
+            NavigationServices.SelectionReason = "PFO API 3";
             log($"[AAF] PFO round={service.RoundId} seconds={elapsed:F3} attempts={attempts} capabilities={service.Capabilities}");
         }
         catch (Exception e) { log($"[AAF] PFO attempt {attempts} failed: {e.GetBaseException().Message}"); }

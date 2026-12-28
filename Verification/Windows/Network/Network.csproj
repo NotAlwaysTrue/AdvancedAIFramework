@@ -43,6 +43,7 @@
     <Reference Include="AdvancedAIFramework$(BuildTarget)"><HintPath>../../../bin/Windows/$(BuildTarget)/AdvancedAIFramework$(BuildTarget).dll</HintPath></Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Probe/TraversalTrial.cs" Condition="'$(BuildTarget)' == 'Server'" />
     <Compile Include="../SafetyTrial.cs" />
     <Compile Include="../PerceptionTrial.cs" />
     <Compile Include="../PerceptionBoundary.cs" />

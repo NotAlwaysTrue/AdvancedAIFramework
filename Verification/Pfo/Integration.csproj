@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <BuildTarget>Client</BuildTarget>
+    <PlatformName>Windows</PlatformName>
+    <DefineConstants>WINDOWS;CLIENT</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+    <Pfo>../../../PathFindingOverhaul/CsProjectSource</Pfo>
+    <Aaf>../../CsProjectSource/SharedProject/SharedSource</Aaf>
+  </PropertyGroup>
+  <Import Project="$(Pfo)/BuildData.props" />
+  <Import Project="$(Pfo)/SharedProject/SharedItems.props" />
+  <Import Project="$(Pfo)/SharedProject/SharedProject.projitems" />
+  <ItemGroup>
+    <Compile Include="$(Pfo)/ClientProject/ClientSource/**/*.cs" />
+    <Compile Include="$(Aaf)/Navigation/Contracts.cs;$(Aaf)/Navigation/EventHistory.cs" />
+    <Compile Include="$(Aaf)/Compat/PFO/LiveQueries.cs;$(Aaf)/Compat/PFO/QueryService.cs" />
+    <GameLibs Include="../../../../Barotrauma.dll;../../../../BarotraumaCore.dll;../../../../XNATypes.dll;../../../../Farseer.NetStandard.dll;../../../../MonoGame.Framework.Windows.NetStandard.dll" />
+  </ItemGroup>
+  <Target Name="RuntimeFiles" AfterTargets="Build">
+    <Copy SourceFiles="@(GameLibs)" DestinationFolder="$(TargetDir)" />
+  </Target>
+</Project>
