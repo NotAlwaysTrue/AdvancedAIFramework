@@ -428,10 +428,16 @@ The reload fixture uses a currently visible contact in its fixed firing lane. Ch
 RESULT lines and DONE reload, including cancellation and protection of the bystander.
 
 The independent custombatch probe runs two actors at 20 Hz first through IBatchCharacterPolicy,
-then through ITeamPolicy. Both actors start at sequence 1. Require two PASS lines with 40
-creations, effects, disposals and successful terminal receipts apiece, both observers caught
-up, zero single calls and DONE custombatch. The separate legacy custom suite still uses
-generic character bindings and needs a port for the rest of its scenarios.
+then through ITeamPolicy. Require a PASS for each phase followed by DONE custombatch.
+The first phase must have positive batchCalls and zero teamCalls. The second must have
+positive teamCalls and zero batchCalls. Both require singles=0 and singleMemberBatches=0.
+Every callback must contain the two distinct scopes captured at bind time.
+Each actor must execute its own sequences 1–20 and observe sequence 20 in its original
+round, binding and episode. The probe checks the actor by reference, validates each
+receipt against its own history and rejects gaps or scope changes. Expect 40 creations,
+effects, disposals and successful terminal receipts per phase, with observed=2 and failures=0.
+The separate legacy custom suite still uses generic character bindings and needs a port
+for the rest of its scenarios.
 
 ## Custom data and action trials
 

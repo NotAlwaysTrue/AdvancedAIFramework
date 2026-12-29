@@ -9,11 +9,17 @@ public sealed class BatchPolicy(int count) : IBatchCharacterPolicy, ITeamPolicy
 {
     public readonly ConcurrentDictionary<ObserverScope,long> Successes = new();
     public readonly ConcurrentQueue<string> Errors = new();
-    public int TwoActorCalls, Singles;
+    public int BatchCalls, TeamCalls, Singles, SingleMemberBatches;
 
     private ActionIntent Act(ObservationFrame frame)
     {
         var stop = new ActionIntent(Movement.Stop);
+        // The host seeds just the two original scopes before the first decision.
+        if (!Successes.ContainsKey(frame.Scope))
+        {
+            Errors.Enqueue($"unexpected observer {frame.Scope}");
+            return stop;
+        }
         if (frame.Operations.Length != 1) return stop;
         var op = frame.Operations[0];
         long done = 0;
@@ -40,10 +46,22 @@ public sealed class BatchPolicy(int count) : IBatchCharacterPolicy, ITeamPolicy
     public ValueTask<ImmutableArray<ActionIntent>> DecideBatchAsync(ImmutableArray<ObservationFrame> frames,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (frames.Length == 2) Interlocked.Increment(ref TwoActorCalls);
-        return new(frames.Select(Act).ToImmutableArray());
+        Interlocked.Increment(ref BatchCalls);
+        if (frames.Length == 1) Interlocked.Increment(ref SingleMemberBatches);
+        return Decide(frames);
     }
 
     public ValueTask<ImmutableArray<ActionIntent>> DecideTeamAsync(TeamFrame team,CancellationToken ct)
-        => DecideBatchAsync(team.Members,ct);
+    {
+        ct.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref TeamCalls);
+        return Decide(team.Members);
+    }
+
+    private ValueTask<ImmutableArray<ActionIntent>> Decide(ImmutableArray<ObservationFrame> frames)
+    {
+        if (frames.Length != 2 || frames[0].Scope == frames[1].Scope)
+            Errors.Enqueue($"expected two distinct observers, got {string.Join(", ",frames.Select(f=>f.Scope))}");
+        return new(frames.Select(Act).ToImmutableArray());
+    }
 }

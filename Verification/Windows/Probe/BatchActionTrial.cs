@@ -1,10 +1,11 @@
 using AdvancedAIFramework.API;
+using AdvancedAIFramework.Contracts;
 using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 using PolicyProbe;
 
-// Check each (binding, sequence) independently even when both actors share a policy.
+// Each phase keeps the same two actors and observation scopes for all 20 sequences.
 internal sealed class BatchActionTrial : ICustomActionProvider
 {
     const int Count = 20;
@@ -12,11 +13,19 @@ internal sealed class BatchActionTrial : ICustomActionProvider
     readonly AICharacter[] bots;
     readonly Action<string> log;
     readonly IDisposable registration;
-    readonly Dictionary<long,CharacterAgent> bindings = new();
-    readonly List<IAgentHandle> handles = new();
-    readonly Dictionary<long,EventCursor> cursors = new();
-    readonly HashSet<(long,long)> created = new(), effects = new(), disposed = new(), receipts = new();
-    readonly Dictionary<long,int> defers = new();
+    sealed class Binding(AICharacter actor,CharacterAgent agent,IAgentHandle handle)
+    {
+        public readonly AICharacter Actor = actor;
+        public readonly CharacterAgent Agent = agent;
+        public readonly IAgentHandle Handle = handle;
+        public readonly ObserverScope Scope = new(handle.Context.RoundId,handle.Id,handle.Context.EpisodeId);
+        public EventScope Events => new(Scope.Round,Scope.Binding,Scope.Episode);
+        public EventCursor Cursor;
+        public int Defers;
+    }
+
+    readonly Dictionary<long,Binding> bindings = new();
+    readonly HashSet<(EventScope scope,long sequence)> created = new(), effects = new(), disposed = new(), receipts = new();
     IAgentGroupHandle<ControlSnapshot,ControlIntent> group;
     BatchPolicy policy;
     string fault;
@@ -28,7 +37,7 @@ internal sealed class BatchActionTrial : ICustomActionProvider
     {
         bots = actors.Take(2).ToArray();
         log = write;
-        if (bots.Length != 2) throw new Exception("custombatch needs two AI crew");
+        if (bots.Length != 2 || ReferenceEquals(bots[0],bots[1])) throw new Exception("custombatch needs two distinct AI crew");
         registration = CustomActions.Register(Key,this);
         for (int i=0; i<2; i++)
         {
@@ -55,9 +64,12 @@ internal sealed class BatchActionTrial : ICustomActionProvider
                 CharacterPolicies.TryBind("trial.batch",bot,agent,policy,
                     new(){ DecisionFrequency=20, ActionLifetime=TimeSpan.FromSeconds(.6) },out handle,out error);
             if (!ok) throw new Exception("bind "+error);
-            handles.Add(handle);
-            bindings.Add(handle.Id,agent);
+            var binding = new Binding(bot,agent,handle);
+            bindings.Add(handle.Id,binding);
+            policy.Successes[binding.Scope] = 0;
+            // Start recording now and check the scope even on the first read.
             _ = agent.CustomActionEvents;
+            binding.Cursor = new(binding.Events,0);
         }
         frames = grace = 0;
         start = AgentRuntime.Metrics.SimulationTime;
@@ -67,19 +79,28 @@ internal sealed class BatchActionTrial : ICustomActionProvider
     public bool Validate(in CustomActionRequest r) => r.Payload=="probe" && r.Sequence>0 && r.Sequence<=Count;
     public ICustomActionExecution Create(in CustomActionRequest r)
     {
-        var key = (r.Action.Scope.Binding,r.Sequence);
-        if (!created.Add(key)) fault = "duplicate create "+key;
-        return new Run(this,key);
+        var scope = r.Action.Scope;
+        if (!bindings.TryGetValue(scope.Binding,out var binding) || scope != binding.Events)
+        {
+            fault = "unexpected action scope "+scope;
+            throw new InvalidOperationException(fault);
+        }
+        if (!created.Add((scope,r.Sequence))) fault = $"duplicate create {scope} / {r.Sequence}";
+        return new Run(this,binding.Actor,r.Action,r.Sequence);
     }
 
-    sealed class Run(BatchActionTrial owner,(long binding,long sequence) key) : ICustomActionExecution
+    sealed class Run(BatchActionTrial owner,AICharacter actor,CustomActionRef action,long sequence) : ICustomActionExecution
     {
+        readonly (EventScope,long) key = (action.Scope,sequence);
         int ticks;
         public CustomActionResult Tick(in CustomActionContext c)
         {
-            if (c.Id.Action.Scope.Binding!=key.binding || c.Id.Sequence!=key.sequence)
-                owner.fault = "incorrect binding or sequence "+key;
-            if (++ticks < (key.sequence==1 ? 3 : 12)) return new(CustomActionProgress.Running);
+            if (c.Id.Action!=action || c.Id.Sequence!=sequence || !ReferenceEquals(c.Actor,actor))
+            {
+                owner.fault ??= "incorrect actor or action "+key;
+                return new(CustomActionProgress.Failed);
+            }
+            if (++ticks < (sequence==1 ? 3 : 12)) return new(CustomActionProgress.Running);
             if (!owner.effects.Add(key)) owner.fault = "duplicate effect "+key;
             return new(CustomActionProgress.Succeeded);
         }
@@ -92,42 +113,50 @@ internal sealed class BatchActionTrial : ICustomActionProvider
     public bool Tick()
     {
         ++frames;
-        foreach (var (id,agent) in bindings)
+        int done = 0;
+        foreach (var (id,binding) in bindings)
         {
-            var page = agent.CustomActionEvents.Read(cursors.GetValueOrDefault(id));
-            if (page.MissingFrom.HasValue) throw new Exception("Lost action events for binding "+id);
-            cursors[id] = page.Next;
+            var page = binding.Agent.CustomActionEvents.Read(binding.Cursor);
+            if (page.ScopeChanged || page.MissingFrom.HasValue)
+                throw new Exception($"Action history changed or lost events for {binding.Scope}, next={page.Next}");
+            binding.Cursor = page.Next;
             foreach (var entry in page.Events)
             {
                 var ev = entry.Value;
-                if (ev.Status == CustomActionStatus.Deferred) defers[id] = defers.GetValueOrDefault(id)+1;
+                if (ev.Id.Action.Scope != binding.Events)
+                    throw new Exception($"Receipt for {ev.Id.Action.Scope} in history for {binding.Scope}");
+                if (ev.Status == CustomActionStatus.Deferred) binding.Defers++;
                 if (ev.Status is CustomActionStatus.Accepted or CustomActionStatus.Deferred or CustomActionStatus.Running) continue;
-                log($"END binding={id} seq={ev.Id.Sequence} step={ev.Step} status={ev.Status} reason={ev.Reason} deferred={defers.GetValueOrDefault(id)}");
-                if (ev.Status!=CustomActionStatus.Succeeded || !receipts.Add((id,ev.Id.Sequence)))
-                    fault = $"terminal {id} / {ev.Id.Sequence} {ev.Status} {ev.Reason}";
+                log($"END binding={id} seq={ev.Id.Sequence} step={ev.Step} status={ev.Status} reason={ev.Reason} deferred={binding.Defers}");
+                if (ev.Status!=CustomActionStatus.Succeeded || !receipts.Add((ev.Id.Action.Scope,ev.Id.Sequence)))
+                    fault ??= $"terminal {id} / {ev.Id.Sequence} {ev.Status} {ev.Reason}";
             }
+            if (policy.Successes.TryGetValue(binding.Scope,out var sequence) && sequence==Count) done++;
         }
-        int done = policy.Successes.Count(p=>p.Value==Count && bindings.ContainsKey(p.Key.Binding));
-        long failures = handles.Sum(h=>h.Metrics.Failures);
-        string state = $"team={team} twoActorCalls={policy.TwoActorCalls} singles={policy.Singles} created={created.Count} effects={effects.Count} disposed={disposed.Count} succeeded={receipts.Count} observed={done} failures={failures}";
-        if (fault!=null || failures!=0 || !policy.Errors.IsEmpty || frames>1800 || AgentRuntime.Metrics.SimulationTime-start>20)
+        long failures = bindings.Values.Sum(b=>b.Handle.Metrics.Failures);
+        int batchCalls = Volatile.Read(ref policy.BatchCalls), teamCalls = Volatile.Read(ref policy.TeamCalls);
+        int singles = Volatile.Read(ref policy.Singles), oneMember = Volatile.Read(ref policy.SingleMemberBatches);
+        string state = $"team={team} batchCalls={batchCalls} teamCalls={teamCalls} singles={singles} singleMemberBatches={oneMember} " +
+            $"created={created.Count} effects={effects.Count} disposed={disposed.Count} succeeded={receipts.Count} observed={done} failures={failures}";
+        if ((team ? batchCalls : teamCalls)!=0 || singles!=0 || oneMember!=0 ||
+            fault!=null || failures!=0 || !policy.Errors.IsEmpty || frames>1800 || AgentRuntime.Metrics.SimulationTime-start>20)
             throw new Exception(state+" "+fault+" "+string.Join(" ",policy.Errors.Take(2)));
         // Keep reading after the last receipt to catch duplicate executions.
-        if (done<2 || ++grace<15) return false;
-        if (policy.TwoActorCalls==0 || policy.Singles!=0 || created.Count!=2*Count || !created.SetEquals(disposed)
+        if (done!=2) { grace=0; return false; }
+        if (++grace<15) return false;
+        if ((team ? teamCalls : batchCalls)==0 || created.Count!=2*Count || !created.SetEquals(disposed)
             || !created.SetEquals(receipts) || !created.SetEquals(effects)
-            || !bindings.Keys.All(id=>Enumerable.Range(1,Count).All(s=>receipts.Contains((id,s)))))
+            || !bindings.Values.All(b=>Enumerable.Range(1,Count).All(s=>receipts.Contains((b.Events,s)))))
             throw new Exception(state);
         log("PASS "+state);
-        if (team) group.Dispose(); else foreach (var h in handles) h.Dispose();
+        if (team) group.Dispose(); else foreach (var b in bindings.Values) b.Handle.Dispose();
         if (team)
         {
             registration.Dispose();
             log("DONE custombatch");
             return true;
         }
-        bindings.Clear(); handles.Clear(); created.Clear(); effects.Clear(); disposed.Clear();
-        receipts.Clear(); defers.Clear(); cursors.Clear();
+        bindings.Clear(); created.Clear(); effects.Clear(); disposed.Clear(); receipts.Clear();
         team = true;
         Bind();
         return false;
