@@ -1,6 +1,6 @@
 # Navigation compatibility in the CharacterAgent preview
 
-Recompile mods with AdvancedAIFramework.ReferenceAssemblies 3.0.0-preview.2 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [isolated contracts and immutable observations](PERCEPTION.md). Rebuild consumers against the matching 3.0.0-preview.2 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
+Recompile mods with AdvancedAIFramework.ReferenceAssemblies 3.0.0-preview.3 and the matching runtime built for Barotrauma 1.15.40.0. Replace character policies and their enrichers with the [isolated contracts and immutable observations](PERCEPTION.md). Rebuild consumers against the matching 3.0.0-preview.3 runtime. Record the actual provider, round, selection reason and service version when comparing runs. AAF contains the PFO bridge. AAF and its reference package have no static dependency on either PFO assembly. Install the runtime mods separately and load PFO above AAF, followed by the policy mod.
 
 | Available provider | Selection | Supported work |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Use matching builds of PFO and its Core assembly. The bridge requires segment co
 
 ## Move from PFO API 2 to 3
 
-AAF `3.0.0-preview.2` requires PFO API 3 for mesh queries. Install PFO `2.2.0` with API and Core `3.0.0-preview.2` above AAF. Rebuild host mods and policies with the matching AAF packages. Remove stale runtime DLLs from consumer mods. If an API 2 assembly is detected at startup, AAF selects its WayPoint fallback. Verify `NavigationServices.Current?.Provider == "PFO"` and `NavigationServices.SelectionReason` after the first snapshot.
+AAF `3.0.0-preview.3` requires PFO API 3 for mesh queries. Install PFO `2.2.0` with API and Core `3.0.0-preview.2` above AAF. Rebuild host mods and policies with the matching AAF packages. Remove stale runtime DLLs from consumer mods. If an API 2 assembly is detected at startup, AAF selects its WayPoint fallback. Verify `NavigationServices.Current?.Provider == "PFO"` and `NavigationServices.SelectionReason` after the first snapshot.
 
 | Previous assumption | API 3 migration |
 | --- | --- |
