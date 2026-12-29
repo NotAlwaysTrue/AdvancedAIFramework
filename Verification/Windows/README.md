@@ -412,6 +412,27 @@ foreach ($mode in 'nav','staticnav','repair','cut','yield','fault','pending','sl
 
 The `controllerreset` trial calls HumanAIController.Reset on a moving bot after the first validated route. It requires a new request and arrival at the original goal without a navigation failure.
 
+## Restricted character trials
+
+Run these modes in the staged Windows client with the current Contracts and PolicyProbe.
+
+~~~powershell
+& "$trial/Compat.ps1" -Mode controllerreset -Pfo
+& "$trial/Compat.ps1" -Mode reload -Pfo
+& "$trial/Compat.ps1" -Mode custombatch -Pfo
+& "$trial/Compat.ps1" -Mode custombatch
+~~~
+
+The reset probe republishes its waypoint in world coordinates while the hull moves.
+The reload fixture uses a currently visible contact in its fixed firing lane. Check all 16
+RESULT lines and DONE reload, including cancellation and protection of the bystander.
+
+The independent custombatch probe runs two actors at 20 Hz first through IBatchCharacterPolicy,
+then through ITeamPolicy. Both actors start at sequence 1. Require two PASS lines with 40
+creations, effects, disposals and successful terminal receipts apiece, both observers caught
+up, zero single calls and DONE custombatch. The separate legacy custom suite still uses
+generic character bindings and needs a port for the rest of its scenarios.
+
 ## Custom data and action trials
 
 After staging and building the trial plugins, run `& "$trial/Compat.ps1" -Mode custom`. The fixture checks reads, renewals, terminal receipts, equipment effects, callback failures, identity changes, batch decisions and group recovery. A pass requires the individual PASS markers and DONE custom. Build the sibling Templates device examples first for `-Examples First`, `-Examples Last` and `-Examples Absent`. These runs additionally bind the standalone patrol and check the sensor and device contracts across assemblies.
