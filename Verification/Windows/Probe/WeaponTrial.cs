@@ -3,6 +3,7 @@ using AdvancedAIFramework.Navigation;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
+using Contracts = AdvancedAIFramework.Contracts;
 using CombatAction = AdvancedAIFramework.Navigation.CombatAction;
 
 // Editor only. Use real items, animations, ammunition and damage, with a stationary policy.
@@ -23,7 +24,27 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
     CombatReason reason;
     bool warmed, swung;
     sealed record Order(CombatRequest Request);
-    volatile Order command;
+    readonly PolicyProbe.CommandPolicy reloadPolicy = new();
+    volatile Order currentOrder;
+    Order command
+    {
+        get => currentOrder;
+        set
+        {
+            currentOrder = value;
+            if (mode != "reload") return;
+            if (value == null) { reloadPolicy.Send(default); return; }
+            // Only use a currently observed contact in the fixture’s target lane.
+            var mark = origin + new Vector2(160,0);
+            var observed = agent.ObservedContacts
+                .Where(c => Math.Abs(c.Position.X-mark.X)<48 && Math.Abs(c.Position.Y-mark.Y)<90)
+                .OrderBy(c => Math.Abs(c.Position.X-mark.X)).FirstOrDefault();
+            if (observed == default) throw new Exception("No visible contact in the reload test lane");
+            var attack = value.Request.Action == CombatAction.Engage
+                ? Contracts.Attack.Engage : Contracts.Attack.Once;
+            reloadPolicy.Send(new(Contracts.Movement.Stop,Fire:new(attack,value.Request.Sequence,observed.Key)));
+        }
+    }
 
     public WeaponTrial(AICharacter[] crew, Vector2 origin, Action<string> log, string mode)
     {
@@ -51,6 +72,14 @@ internal sealed partial class WeaponTrial : IPolicy<ControlSnapshot, ControlInte
         }
         actor.Info.SetSkillLevel("weapons".ToIdentifier(), 100);
         actor.Info.SetSkillLevel("mechanical".ToIdentifier(), 100);
+        if (mode=="reload")
+        {
+            agent = new(actor) { EnablePolicyCombat=true, Vision=new(1000,360,true,1) };
+            if (!CharacterPolicies.TryBind("WeaponTrial",actor,agent,reloadPolicy,
+                    new(){ ActionLifetime=TimeSpan.FromSeconds(2.1) },out handle,out var failure))
+                throw new Exception(failure.ToString());
+            return;
+        }
         agent = new(actor) { EnablePolicyCombat = true };
         if (!AgentRuntime.TryBind("WeaponTrial", actor, agent, this,
                 mode == "supply" ? new() : new() { ActionLifetime = TimeSpan.FromSeconds(3) }, out handle, out var error))

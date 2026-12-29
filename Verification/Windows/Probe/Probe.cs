@@ -49,6 +49,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     static AICharacter actor;
     static Character enemy;
     static CharacterAgent agent;
+    readonly PolicyProbe.CommandPolicy resetPolicy = new();
     static IAgentHandle handle;
     static Vector2 origin;
     static int acts, updates, overlap, aim, shoot, concurrentAttack;
@@ -61,8 +62,9 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
     TrialSequence control;
     IEnumerator<int> apiTrial;
     WeaponTrial weapons;
+    BatchActionTrial batch;
     bool WeaponMode => mode is "inventory" or "reload" or "supply" or "weapons" or "subclasses" or "vce";
-    bool ControlledTrial => mode is "api3" or "traversal" || WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
+    bool ControlledTrial => mode is "api3" or "traversal" or "custombatch" || WeaponMode || TrialSequence.Handles(mode) || mode is "control" or "directed" or "crossing" or "once" or "mixed" or "swap" or "pure" or "parallel" or "yield";
     readonly Harmony patch = new("Test.CombatTrial");
     static void Log(string line) => File.AppendAllText("trial.log",line+"\n");
     static void Act(AIObjectiveCombat __instance)
@@ -144,6 +146,11 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 if (!apiTrial.MoveNext()) { stage=-1; Log("DONE "+mode); }
                 return;
             }
+            if (batch != null)
+            {
+                if (batch.Tick()) stage=-1;
+                return;
+            }
             if(control!=null || weapons!=null)
             {
                 if(GUI.PauseMenuOpen) { Log("RESUME editor pause"); GUI.TogglePauseMenu(); }
@@ -151,7 +158,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 else if(time>(mode=="perceptioncost"?2100:190)) throw new Exception("Simulation stalled");
                 return;
             }
-            if(stage==0 && Screen.Selected==GameMain.MainMenuScreen && time>1)
+            if(stage==0 && GameMain.MainMenuScreen!=null && GameMain.SubEditorScreen!=null && Screen.Selected==GameMain.MainMenuScreen && time>1)
             {
                 stage++;time=0;
                 var info=SubmarineInfo.SavedSubmarines.First(i=>i.Name=="AAF-PFO-NavLab");
@@ -175,6 +182,11 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 origin=Origin;
                 if(!ControlledTrial) Cruise();
                 var crew=Character.CharacterList.OfType<AICharacter>().Where(c=>c.IsOnPlayerTeam && c!=Character.Controlled && c.AIController is HumanAIController).OrderByDescending(c=>c.IsSecurity).ToArray();
+                if (mode=="custombatch")
+                {
+                    batch = new(crew,origin,Log);
+                    return;
+                }
                 if (mode=="traversal")
                 {
                     apiTrial = TraversalTrial.Run(crew,origin,Log);
@@ -251,7 +263,13 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                 agent=new CharacterAgent(actor){CoordinatePassages=fault=="reservation",EnableVanillaCombat=mode is not ("repair" or "cut"),TaskProgressReader=mode=="repair"?this:null,
                     AvailableTools=()=>NavigationDestruction.Door,ClearObstacle=mode=="cut"?Cut:null,YieldToVanillaCombat=mode=="yield",ObservePerception=true,EnablePrivilegedObservation=mode=="staticnav"};
                 agent.SetGoal(origin+(mode=="repair"?new Vector2(-260,110):mode=="cut"?new Vector2(-730,110):new Vector2(fault!=null?780:234,110)));
-                if(!AgentRuntime.TryBind("MovingTrial",actor,agent,this,new(),out handle,out var error,mode=="local"?this:null))throw new Exception(error.ToString());
+                if (mode=="controllerreset")
+                {
+                    SendResetGoal();
+                    if (!CharacterPolicies.TryBind("MovingTrial",actor,agent,resetPolicy,new(),out handle,out var resetError))
+                        throw new Exception(resetError.ToString());
+                }
+                else if(!AgentRuntime.TryBind("MovingTrial",actor,agent,this,new(),out handle,out var error,mode=="local"?this:null))throw new Exception(error.ToString());
                 if(mode=="staticnav")CompareObservations();
                 CharacterAgent.Trace=line=>{
                     if(line.StartsWith("query ") || line.StartsWith("route ")) Log(line);
@@ -352,6 +370,7 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
                         }
                     }
                 }
+                if (mode == "controllerreset") SendResetGoal();
                 if (mode == "controllerreset" && stage == 3 &&
                     agent.Progress is { State: NavigationState.Following, ValidatedFrame: > 0 } progress)
                 {
@@ -482,6 +501,12 @@ public sealed class Probe : IBarotraumaPlugin, IPolicy<ControlSnapshot,ControlIn
         Log($"BEGIN objective={id} enemy={obj.Enemy?.ID} mode={obj.Mode} {self.Summary()}");
         obj.Completed+=()=>{completed++;eliminated|=obj.TargetEliminated;finishTime=self.time; Log($"COMPLETE objective={id} eliminated={obj.TargetEliminated} {self.Summary()}");};
         obj.Abandoned+=()=>{abandoned++;Log($"ABANDON objective={id} {self.Summary()}");};
+    }
+    void SendResetGoal()
+    {
+        // Publish the same local waypoint as the hull moves between decisions.
+        var p = Origin + new Vector2(234,110);
+        resetPolicy.Send(new(AdvancedAIFramework.Contracts.Movement.Navigate,new(p.X,p.Y)));
     }
     void Cruise(){
         self=this;
